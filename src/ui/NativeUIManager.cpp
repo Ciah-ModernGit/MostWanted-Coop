@@ -386,33 +386,6 @@ namespace {
         }
     }
 
-    void RenderGarageSwitcherBar(IDirect3DDevice9* dev, float W, float uiScale) {
-        if (!Garage::GarageManager::IsInCareerGarageOrShopMenu()) return;
-        if (Garage::SplitCarSelect::IsActive()) return; // Dual independent split Car Select replaces [TAB] switcher!
-
-        int active = Garage::GarageManager::ActiveShopPlayerIndex();
-        const auto& p1 = Player::PlayerContext::Get(0);
-        const auto& p2 = Player::PlayerContext::Get(1);
-
-        char bar[160] = {};
-        std::snprintf(
-            bar, sizeof(bar),
-            "CO-OP CAREER GARAGE: PLAYER %d ACTIVE   |   P1: $%d   P2: $%d   |   [TAB] SWITCH PLAYER",
-            active + 1, p1.Cash(), p2.Cash());
-
-        float tScale = 0.78f * uiScale;
-        float tw     = MeasureTextWidth(bar, tScale);
-        float padX   = 16.0f * uiScale;
-        float x0     = (W - tw) * 0.5f - padX;
-        float x1     = (W + tw) * 0.5f + padX;
-        float y0     = 8.0f * uiScale;
-        float y1     = y0 + 28.0f * uiScale;
-
-        DWORD accent = (active == 0) ? kColGold : kColBluePolice;
-        DrawBorderedPanel(dev, x0, y0, x1, y1, kColBgHeader, accent, 2.2f * uiScale);
-        DrawTextLine(dev, bar, (W - tw) * 0.5f, y0 + 4.5f * uiScale, tScale, kColGoldBright);
-    }
-
     void FormatKeyHint(int vk, char* out, size_t cap, const char* fallback) {
         if (vk > 0) {
             Input::InputRouter::FormatVirtualKeyName(vk, out, cap);
@@ -615,19 +588,129 @@ namespace {
         DrawTextLine(dev, t.statusLine, tx, y0 + 44.0f * uiScale, 0.58f * uiScale, ScaleAlpha(t.connected ? kColSteel : 0xFFFFB0B0u, alpha));
     }
 
-    void RenderKeycapBadge(IDirect3DDevice9* dev, float x0, float y0, float h, const char* keyTxt, const char* labelTxt, float uiScale, DWORD keyCol) {
-        const float kScale = 0.60f * uiScale;
-        const float lScale = 0.62f * uiScale;
-        const float kw     = MeasureTextWidth(keyTxt, kScale) + 12.0f * uiScale;
-        const float lw     = MeasureTextWidth(labelTxt, lScale);
-        const float boxW   = kw + lw + 18.0f * uiScale;
+    struct ClipPt {
+        float x, y;
+    };
 
-        // Native NFSMW diagonal-tab bottom bar motif: white keycap + dark steel label chip
-        DrawSolidRect(dev, x0, y0, x0 + boxW, y0 + h, 0xCC121418u);
-        DrawSolidRect(dev, x0, y0, x0 + boxW, y0 + 1.5f * uiScale, 0xAA68707Cu);
-        DrawSolidRect(dev, x0 + 2.0f * uiScale, y0 + 2.0f * uiScale, x0 + kw, y0 + h - 2.0f * uiScale, keyCol);
-        DrawTextLine(dev, keyTxt,   x0 + 7.0f * uiScale,     y0 + 3.0f * uiScale, kScale, 0xFF101216u, false);
-        DrawTextLine(dev, labelTxt, x0 + kw + 7.0f * uiScale, y0 + 2.5f * uiScale, lScale, 0xFFF0F4F8u);
+    int ClipPolyVertical(const ClipPt* in, int inCount, ClipPt* out, float edgeX, bool keepRight) {
+        if (inCount <= 0) return 0;
+        int outCount = 0;
+        ClipPt prev = in[inCount - 1];
+        bool prevIn = keepRight ? (prev.x >= edgeX) : (prev.x <= edgeX);
+        for (int i = 0; i < inCount; ++i) {
+            const ClipPt cur = in[i];
+            const bool curIn = keepRight ? (cur.x >= edgeX) : (cur.x <= edgeX);
+            if (curIn != prevIn && std::fabs(cur.x - prev.x) > 1e-4f) {
+                const float t = (edgeX - prev.x) / (cur.x - prev.x);
+                out[outCount++] = { edgeX, prev.y + t * (cur.y - prev.y) };
+            }
+            if (curIn) {
+                out[outCount++] = cur;
+            }
+            prev   = cur;
+            prevIn = curIn;
+        }
+        return outCount;
+    }
+
+    void DrawDiagonalStripedRect(
+        IDirect3DDevice9* dev,
+        float x0, float y0, float x1, float y1,
+        DWORD baseCol, DWORD stripeCol,
+        float pitchPx, float stripeW) {
+        DrawSolidRect(dev, x0, y0, x1, y1, baseCol);
+        const float h = y1 - y0;
+        if (x1 <= x0 || h <= 0.0f || pitchPx <= 1.0f || stripeW <= 0.5f) return;
+
+        UIQuadVertex verts[256 * 3]{};
+        int vc = 0;
+
+        for (float bx = x0 - h - pitchPx; bx < x1 + pitchPx; bx += pitchPx) {
+            const ClipPt raw[4] = {
+                { bx + h,           y0 },
+                { bx + h + stripeW, y0 },
+                { bx + stripeW,     y1 },
+                { bx,               y1 },
+            };
+            ClipPt tmp[8]{};
+            ClipPt clipped[8]{};
+            int n = ClipPolyVertical(raw, 4, tmp, x0, true);
+            n     = ClipPolyVertical(tmp, n, clipped, x1, false);
+            for (int i = 1; i + 1 < n; ++i) {
+                if (vc + 3 > 256 * 3) {
+                    dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, vc / 3, verts, sizeof(UIQuadVertex));
+                    vc = 0;
+                }
+                verts[vc++] = { clipped[0].x,     clipped[0].y,     0.0f, 1.0f, stripeCol };
+                verts[vc++] = { clipped[i].x,     clipped[i].y,     0.0f, 1.0f, stripeCol };
+                verts[vc++] = { clipped[i + 1].x, clipped[i + 1].y, 0.0f, 1.0f, stripeCol };
+            }
+        }
+        if (vc >= 3) {
+            dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, vc / 3, verts, sizeof(UIQuadVertex));
+        }
+    }
+
+    void DrawHollowKeycap(
+        IDirect3DDevice9* dev,
+        float x0, float y0, float x1, float y1,
+        float borderPx, DWORD fillCol, DWORD frameCol) {
+        const float inset = borderPx * 1.15f;
+        DrawSolidRect(dev, x0 + inset, y0 + inset, x1 - inset, y1 - inset, fillCol);
+        DrawSolidRect(dev, x0 + inset, y0, x1 - inset, y0 + borderPx, frameCol);
+        DrawSolidRect(dev, x0 + inset, y1 - borderPx, x1 - inset, y1, frameCol);
+        DrawSolidRect(dev, x0, y0 + inset, x0 + borderPx, y1 - inset, frameCol);
+        DrawSolidRect(dev, x1 - borderPx, y0 + inset, x1, y1 - inset, frameCol);
+    }
+
+    // Matches EA Black Box's bottom action buttons ([Esc] Done / [1] Defaults / [2] Clear)
+    float RenderNativeEAButton(
+        IDirect3DDevice9* dev,
+        float x0, float y0, float h, float screenW, float minBtnW,
+        const char* keyTxt, const char* labelTxt) {
+        const float bs      = h / 39.0f;
+        const bool  singleK = (keyTxt && keyTxt[0] && !keyTxt[1]);
+        const float kScale  = (singleK ? 0.88f : 0.72f) * bs;
+        const float lScale  = 0.94f * bs;
+
+        const float capPadL = screenW * 0.0065f;
+        const float capPadY = h * 0.115f;
+        const float capH    = h - 2.0f * capPadY;
+        const float keyW    = MeasureTextWidth(keyTxt, kScale);
+        const float minCapW = singleK ? (screenW * 0.0295f) : (screenW * 0.0445f);
+        const float padCapW = keyW + (singleK ? (screenW * 0.010f) : (screenW * 0.012f));
+        const float capW    = (padCapW > minCapW) ? padCapW : minCapW;
+        const float capX0   = x0 + capPadL;
+        const float capY0   = y0 + capPadY;
+
+        const float stripGap  = screenW * 0.0055f;
+        const float stripPadY = h * 0.10f;
+        const float rightPad  = screenW * 0.0030f;
+        const float stripX0   = capX0 + capW + stripGap;
+        const float lblW      = MeasureTextWidth(labelTxt, lScale);
+        const float fitX1     = stripX0 + lblW + screenW * 0.018f + rightPad;
+        const float boxX1     = (fitX1 > x0 + minBtnW) ? fitX1 : (x0 + minBtnW);
+        const float stripX1   = boxX1 - rightPad;
+
+        DrawSolidRect(dev, x0, y0, boxX1, y0 + h, 0xEE020203u);
+        DrawDiagonalStripedRect(
+            dev,
+            stripX0, y0 + stripPadY, stripX1, y0 + h - stripPadY,
+            0xFF1F2124u, 0xFF070809u, h * 0.64f, h * 0.32f);
+        DrawHollowKeycap(
+            dev,
+            capX0, capY0, capX0 + capW, capY0 + capH,
+            h * 0.068f, 0xFF07080Au, 0xFFECEEF0u);
+
+        const float keyTx = capX0 + (capW - keyW) * 0.5f;
+        const float keyTy = capY0 + (capH - g_fontLineHeight * kScale) * 0.5f - 0.5f * bs;
+        DrawTextLine(dev, keyTxt, keyTx, keyTy, kScale, 0xFFF4F6F8u, false);
+
+        const float lblTx = stripX0 + screenW * 0.0065f;
+        const float lblTy = y0 + (h - g_fontLineHeight * lScale) * 0.5f - 0.5f * bs;
+        DrawTextLine(dev, labelTxt, lblTx, lblTy, lScale, 0xFFFFFFFFu, true);
+
+        return boxX1 - x0;
     }
 
     void RenderControlsMenuOverlay(IDirect3DDevice9* dev, float W, float H, float uiScale) {
@@ -690,21 +773,30 @@ namespace {
             }
         }
 
-        // Bottom EA native button hints aligned next to [Esc] Done [1] Defaults [2] Clear
-        const float barY = H * 0.916f;
-        const float barH = 22.0f * uiScale;
+        // Bottom EA native button hints aligned seamlessly beside [Esc] Done [1] Defaults [2] Clear
+        const float barY    = H * 0.9205f;
+        const float barH    = H * 0.0508f;
+        const float startX  = W * 0.6065f;
+        const float gap     = W * 0.0080f;
+        const float minBtnW = W * 0.158f;
         if (uiState.activeProfileTab >= 2) {
-            char slotLbl[32] = {};
-            Input::InputRouter::FormatDeviceSlotLabel(uiState.assignedDeviceId, slotLbl, sizeof(slotLbl));
-            char slotHint[64] = {};
-            std::snprintf(slotHint, sizeof(slotHint), "Slot (%s)", slotLbl);
+            char slotHint[48] = {};
+            if (uiState.assignedDeviceId < 0) {
+                std::snprintf(slotHint, sizeof(slotHint), "Slot (OFF)");
+            } else if (uiState.assignedDeviceId <= 3) {
+                std::snprintf(slotHint, sizeof(slotHint), "Slot (XInput %d)", uiState.assignedDeviceId);
+            } else if (uiState.assignedDeviceId >= 10) {
+                std::snprintf(slotHint, sizeof(slotHint), "Slot (USB %d)", uiState.assignedDeviceId - 10);
+            } else {
+                char slotLbl[32] = {};
+                Input::InputRouter::FormatDeviceSlotLabel(uiState.assignedDeviceId, slotLbl, sizeof(slotLbl));
+                std::snprintf(slotHint, sizeof(slotHint), "Slot (%s)", slotLbl);
+            }
 
-            const float startX = W * 0.525f;
-            RenderKeycapBadge(dev, startX, barY, barH, "3", slotHint, uiScale, kColGoldBright);
-            const float x2 = startX + MeasureTextWidth("3", 0.60f * uiScale) + MeasureTextWidth(slotHint, 0.62f * uiScale) + 38.0f * uiScale;
-            RenderKeycapBadge(dev, x2, barY, barH, "4", "Detect Pad", uiScale, 0xFFECEFF4u);
+            const float w1 = RenderNativeEAButton(dev, startX, barY, barH, W, minBtnW, "3", slotHint);
+            RenderNativeEAButton(dev, startX + w1 + gap, barY, barH, W, minBtnW, "4", "Detect Pad");
         } else {
-            RenderKeycapBadge(dev, W * 0.525f, barY, barH, "TAB", "Switch Device / Player", uiScale, kColGoldBright);
+            RenderNativeEAButton(dev, startX, barY, barH, W, W * 0.170f, "TAB", "Switch Player");
         }
 
         if (uiState.autoDetectActive) {
@@ -793,11 +885,10 @@ void NativeUIManager::OnFrameRender() {
     AdvanceToastQueue(now);
     const bool splitInGame    = Render::SplitScreenRenderer::IsSplitRenderingActive();
     const bool splitCarSelect = Garage::SplitCarSelect::IsActive() && !Garage::SplitCarSelect::IsInSubDialog();
-    const bool shopOverlay    = Garage::GarageManager::IsInCareerGarageOrShopMenu();
     const bool controlsOpen   = Input::InputRouter::IsControlsMenuOpen();
     const bool hasBanner      = (g_bannerUntilMs != 0 && static_cast<int>(g_bannerUntilMs - now) > 0);
     const bool hasToasts      = (g_toastCount > 0);
-    if (!splitInGame && !splitCarSelect && !shopOverlay && !controlsOpen && !hasBanner && !hasToasts) return;
+    if (!splitInGame && !splitCarSelect && !controlsOpen && !hasBanner && !hasToasts) return;
 
     if (!EnsureFontAtlas(dev)) return;
 
@@ -851,7 +942,6 @@ void NativeUIManager::OnFrameRender() {
 
     RenderControlsMenuOverlay(dev, W, H, uiScale);
     RenderSplitCarSelectOverlay(dev, W, H, uiScale);
-    RenderGarageSwitcherBar(dev, W, uiScale);
     RenderTimedBannerAndNotices(dev, W, H, uiScale, splitInGame);
     RenderControllerToasts(dev, W, uiScale);
 

@@ -1,4 +1,4 @@
-# NFSMW Co-op Career Split Screen (`v1.5.0`)
+# NFSMW Co-op Career Split Screen (`v1.5.1`)
 
 A native Win32 x86 C++17 ASI modification (`NFSMWCoopCareer.asi`) for **Need for Speed: Most Wanted (2005) — PC Version 1.3 (`speed.exe`)**.
 
@@ -256,7 +256,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 build\CoopCoreTests.exe "D:\Games\NFSMW\speed.exe"
 ```
-`CoopCoreTests.exe` executes **625 automated unit checks + binary signature audits** against `speed.exe` v1.3 (`VersionGuard`, hook chaining, config & save round-trips, Split Car Select state machine, `SanitizeCareerRecords`, Stage 8 XInput/DirectInput/zero-collision logic, and Stage 9 side-by-side Free Roam + 2-wide grid layout).
+`CoopCoreTests.exe` executes **644 automated unit checks + binary signature audits** against `speed.exe` v1.3 (`VersionGuard`, hook chaining, config & save round-trips, Split Car Select state machine, `SanitizeCareerRecords`, Stage 8 XInput/DirectInput/zero-collision logic, Stage 9 side-by-side Free Roam + 2-wide grid layout, and `0x0073B010` car skin compositor swatch bounds guard).
 
 ---
 

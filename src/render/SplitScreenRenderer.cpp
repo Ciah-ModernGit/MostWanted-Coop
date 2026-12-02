@@ -104,8 +104,79 @@ namespace {
     IDirect3DStateBlock9* g_composeState     = nullptr;
     IDirect3DDevice9*     g_hookedDevice     = nullptr;
 
-    using D3DResetFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
-    D3DResetFn            g_origD3DReset     = nullptr;
+    using D3DResetFn        = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
+    using CompositeSkin32Fn = int(__cdecl*)(void*);
+    D3DResetFn            g_origD3DReset           = nullptr;
+    CompositeSkin32Fn     g_origCompositeCarSkin32 = nullptr;
+
+    struct SwatchTableEntry {
+        uint32_t totalPixels    = 0;
+        int32_t  counts[4]{};
+        uint32_t indices[4][16]{};
+        bool     valid          = false;
+    };
+
+    constexpr size_t      kMaxSwatchCache = 8;
+    SwatchTableEntry      g_swatchCache[kMaxSwatchCache]{};
+    size_t                g_swatchCacheCount = 0;
+
+    int __cdecl Hook_CompositeCarSkin32(void* params) {
+        if (!g_origCompositeCarSkin32) return 0;
+
+        uint8_t* tex = params ? *reinterpret_cast<uint8_t**>(params) : nullptr;
+        if (!tex || tex[0x4A] != 0x20u) {
+            return g_origCompositeCarSkin32(params);
+        }
+
+        const int16_t w = *reinterpret_cast<const int16_t*>(tex + 0x44);
+        const int16_t h = *reinterpret_cast<const int16_t*>(tex + 0x46);
+        if (w <= 0 || h <= 0) {
+            return 0;
+        }
+
+        const uint32_t totalPixels = static_cast<uint32_t>(w) * static_cast<uint32_t>(h);
+        auto* cachedFlag   = reinterpret_cast<int32_t*>(Addr::kSkinSwatchCachedFlag);
+        auto* globalCounts = reinterpret_cast<int32_t*>(Addr::kSkinSwatchCounts);
+        auto* globalIdx    = reinterpret_cast<uint32_t*>(Addr::kSkinSwatchIndices);
+
+        for (size_t i = 0; i < g_swatchCacheCount; ++i) {
+            if (g_swatchCache[i].valid && g_swatchCache[i].totalPixels == totalPixels) {
+                std::memcpy(globalCounts, g_swatchCache[i].counts, sizeof(g_swatchCache[i].counts));
+                std::memcpy(globalIdx, g_swatchCache[i].indices, sizeof(g_swatchCache[i].indices));
+                *cachedFlag = 1;
+                return g_origCompositeCarSkin32(params);
+            }
+        }
+
+        // First time seeing this skin resolution: force vanilla rescan with clean tables
+        *cachedFlag = 0;
+        std::memset(globalCounts, 0, sizeof(int32_t) * 4);
+        std::memset(globalIdx, 0, sizeof(uint32_t) * 4 * 16);
+
+        const int res = g_origCompositeCarSkin32(params);
+
+        SwatchTableEntry entry{};
+        entry.totalPixels = totalPixels;
+        entry.valid       = true;
+        std::memcpy(entry.counts, globalCounts, sizeof(entry.counts));
+        std::memcpy(entry.indices, globalIdx, sizeof(entry.indices));
+        SplitScreenRenderer::SanitizeSkinSwatchTable(totalPixels, entry.counts, entry.indices);
+        std::memcpy(globalCounts, entry.counts, sizeof(entry.counts));
+        std::memcpy(globalIdx, entry.indices, sizeof(entry.indices));
+
+        if (g_swatchCacheCount >= kMaxSwatchCache) {
+            for (size_t i = 1; i < kMaxSwatchCache; ++i) {
+                g_swatchCache[i - 1] = g_swatchCache[i];
+            }
+            g_swatchCacheCount = kMaxSwatchCache - 1;
+        }
+        g_swatchCache[g_swatchCacheCount++] = entry;
+
+        Core::Logger::Diag(
+            "CompositeCarSkin32Bit: cached sanitized swatch table for %dx%d (%u px).",
+            static_cast<int>(w), static_cast<int>(h), static_cast<unsigned>(totalPixels));
+        return res;
+    }
 
     int                   g_frameCounter     = 0;
     int                   g_currentPass      = 0; // 0 = normal, 1 = P1 upper pass, 2 = P2 lower pass
@@ -1251,6 +1322,11 @@ void SplitScreenRenderer::InstallLateHooks() {
     Core::HookManager::CreateDetour("FEObject::SetVec2Guard", 0x005B7EE0, reinterpret_cast<void*>(&Hook_FESetVec2), &g_origFESetVec2);
     Core::HookManager::CreateDetour("FEObject::SetVec3Guard", 0x005B7DE0, reinterpret_cast<void*>(&Hook_FESetVec3), &g_origFESetVec3);
     Core::HookManager::CreateDetour("eView::CalcMatrices", Addr::kFnViewCalcMatrices, reinterpret_cast<void*>(&Hook_ViewCalcMatrices), &g_origViewCalcMatrices);
+    Core::HookManager::CreateDetour(
+        "CompositeCarSkin32Bit",
+        Addr::kFnCompositeCarSkin32,
+        reinterpret_cast<void*>(&Hook_CompositeCarSkin32),
+        reinterpret_cast<void**>(&g_origCompositeCarSkin32));
     CameraManager::InstallLateHooks();
 
     uintptr_t o;
@@ -1289,6 +1365,27 @@ void SplitScreenRenderer::Shutdown() {
             VirtualFree(buf, 0, MEM_RELEASE);
             buf = nullptr;
         }
+    }
+}
+
+void SplitScreenRenderer::SanitizeSkinSwatchTable(uint32_t totalPixels, int32_t counts[4], uint32_t indices[4][16]) {
+    if (!counts || !indices) return;
+    for (int c = 0; c < 4; ++c) {
+        int32_t rawCount = counts[c];
+        if (rawCount < 0) rawCount = 0;
+        if (rawCount > 16) rawCount = 16;
+
+        int32_t kept = 0;
+        for (int32_t i = 0; i < rawCount; ++i) {
+            const uint32_t idx = indices[c][i];
+            if (idx < totalPixels) {
+                indices[c][kept++] = idx;
+            }
+        }
+        for (int32_t i = kept; i < 16; ++i) {
+            indices[c][i] = 0;
+        }
+        counts[c] = kept;
     }
 }
 

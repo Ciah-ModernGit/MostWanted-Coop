@@ -56,6 +56,10 @@ constexpr uintptr_t kControllerLayouts      = 0x0089F6AC; // Layout table (+4 = 
 constexpr uintptr_t kCallSwapFrameMalloc    = 0x006E7641; // calls 0x004FAD80
 constexpr uintptr_t kFnSwapFrameMalloc      = 0x004FAD80;
 constexpr uintptr_t kRenderTexHeadlights    = 0x007381A0; // null-guard jump -> 0x007382F5
+constexpr uintptr_t kFnCompositeCarSkin32   = 0x0073B010; // int __cdecl(void* params)
+constexpr uintptr_t kSkinSwatchCachedFlag   = 0x009B0A18; // int (1 = global swatch offsets cached)
+constexpr uintptr_t kSkinSwatchCounts       = 0x009B0A1C; // int[4]
+constexpr uintptr_t kSkinSwatchIndices      = 0x009AF288; // uint32_t[4][16]
 
 // Core Engine Functions
 constexpr uintptr_t kFnGameNew              = 0x00652AD0; // void* __cdecl(size_t)

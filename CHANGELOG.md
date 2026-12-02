@@ -1,5 +1,19 @@
 # Changelog — NFSMW Co-op Career Split Screen
 
+## [1.5.1] — Native EA Controls UI Polish & Car Skin Compositor Crash Fix
+
+### Changed
+- **Native Split-Screen Garage Cleanup & EA Black Box Controls Bar Polish (`NativeUIManager`)**:
+  - Removed the redundant top yellow `CO-OP CAREER GARAGE` switcher banner in `NativeUIManager` now that Car Select runs in full native top/bottom Split Screen.
+  - Restyled the `Options -> Controls` bottom action buttons (`[3] Slot (...)`, `[4] Detect Pad`, `[TAB] Switch Player`) using custom D3D9 geometry (`RenderNativeEAButton`, `DrawDiagonalStripedRect`, `DrawHollowKeycap`) matching EA Black Box's native `[Esc] Done`, `[1] Defaults`, and `[2] Clear` height (`H * 0.0508f`), spacing (`W * 0.0080f`), diagonal stripes, and hollow keycap outlines.
+
+### Fixed
+- **Fixed `0x0073B324` (`Access Violation: WRITE`) Race Entry Crash (`SplitScreenRenderer::Hook_CompositeCarSkin32`)**:
+  - Installed MinHook detour `Hook_CompositeCarSkin32` on `CompositeCarSkin32Bit` (`0x0073B010`) with a per-resolution swatch index cache and `SplitScreenRenderer::SanitizeSkinSwatchTable` bounds sanitization so `512x512` Garage skin offsets (`0x009AF288`) never overflow smaller `256x256` AI/LOD car skin buffers during Co-op races.
+
+### Tests
+- Verified **644 passed, 0 failed** in `CoopCoreTests.exe` (including `0x0073B010` / `0x0073B061` / `0x0073B324` binary audits and `TestSkinSwatchCacheSanitizer`).
+
 ## [1.5.0] — Side-by-Side Free Roam Spawn & 2-Wide Race Starting Grid
 
 ### Changed

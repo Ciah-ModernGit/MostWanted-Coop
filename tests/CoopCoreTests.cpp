@@ -12,6 +12,7 @@
 #include "input/InputRouter.h"
 #include "player/PlayerContext.h"
 #include "render/CameraManager.h"
+#include "render/SplitScreenRenderer.h"
 #include "save/SaveManager.h"
 #include "world/CareerManager.h"
 #include "world/VehicleManager.h"
@@ -317,6 +318,19 @@ void TestVersionGuardAndBinaryAddresses(const char* gameExePath) {
     const uint8_t* pCSGuard2 = VaInExe(exe, 0x007C1E0B, 7);
     const uint8_t expCSGuard2[7] = { 0x8A, 0x48, 0x04, 0x84, 0xC9, 0x74, 0x7B };
     TEST_CHECK(pCSGuard2 && std::memcmp(pCSGuard2, expCSGuard2, 7) == 0);
+
+    // Verify 0x0073B010 CompositeCarSkin32Bit prologue, 0x0073B061 swatch cache flag, and 0x0073B324 write instruction
+    const uint8_t* pCompEntry = VaInExe(exe, Coop::Addr::kFnCompositeCarSkin32, 7);
+    const uint8_t expCompEntry[7] = { 0x83, 0xEC, 0x44, 0x8B, 0x44, 0x24, 0x48 };
+    TEST_CHECK(pCompEntry && std::memcmp(pCompEntry, expCompEntry, 7) == 0);
+
+    const uint8_t* pSwatchFlag = VaInExe(exe, 0x0073B061, 5);
+    const uint8_t expSwatchFlag[5] = { 0xA1, 0x18, 0x0A, 0x9B, 0x00 };
+    TEST_CHECK(pSwatchFlag && std::memcmp(pSwatchFlag, expSwatchFlag, 5) == 0);
+
+    const uint8_t* pSwatchWrite = VaInExe(exe, 0x0073B324, 4);
+    const uint8_t expSwatchWrite[4] = { 0x89, 0x5C, 0x95, 0x00 };
+    TEST_CHECK(pSwatchWrite && std::memcmp(pSwatchWrite, expSwatchWrite, 4) == 0);
 }
 
 int __cdecl DummyTarget(int x) { return x + 10; }
@@ -869,6 +883,40 @@ void TestStage9SideBySideFreeRoamAndCoopGridLayout() {
     TEST_CHECK(std::fabs(soloLat - 3.50f) < 1e-3f);
 }
 
+void TestSkinSwatchCacheSanitizer() {
+    std::printf("[TEST] Stage 9 Skin Swatch Cache Bounds Sanitization (0x0073B324 Crash Guard)...\n");
+    int32_t counts[4] = { 3, 22, -4, 2 };
+    uint32_t indices[4][16]{};
+
+    // Simulate 512x512 leaked index 0x0003FBF5 inside a 256x256 (65536 px) skin pass
+    indices[0][0] = 0u;
+    indices[0][1] = 0x0003FBF5u; // >= 65536, caused 0x1CDACFF4 AV in race!
+    indices[0][2] = 65535u;      // valid boundary pixel
+
+    for (int i = 0; i < 16; ++i) {
+        indices[1][i] = (i % 2 == 0) ? static_cast<uint32_t>(i * 100) : static_cast<uint32_t>(70000 + i);
+    }
+    indices[2][0] = 42u;
+    indices[3][0] = 1024u;
+    indices[3][1] = 65536u;      // exactly out-of-bounds
+
+    Coop::Render::SplitScreenRenderer::SanitizeSkinSwatchTable(256u * 256u, counts, indices);
+
+    TEST_CHECK(counts[0] == 2);
+    TEST_CHECK(indices[0][0] == 0u);
+    TEST_CHECK(indices[0][1] == 65535u);
+    TEST_CHECK(indices[0][2] == 0u);
+
+    TEST_CHECK(counts[1] == 8);  // clamped 22 -> 16, then 8 even indices kept
+    for (int i = 0; i < 8; ++i) {
+        TEST_CHECK(indices[1][i] == static_cast<uint32_t>(i * 2 * 100));
+    }
+
+    TEST_CHECK(counts[2] == 0);  // negative count clamped to 0
+    TEST_CHECK(counts[3] == 1);
+    TEST_CHECK(indices[3][0] == 1024u);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -911,6 +959,7 @@ int main(int argc, char** argv) {
     TestSplitCarSelectAndPerProfileSaves();
     TestStage8ControllerSlotsDirectInputAndCollisionGuard();
     TestStage9SideBySideFreeRoamAndCoopGridLayout();
+    TestSkinSwatchCacheSanitizer();
 
     std::printf("================================================================\n");
     std::printf("Results: %d passed, %d failed, %d skipped\n", g_passed, g_failed, g_skipped);
