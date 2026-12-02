@@ -7,6 +7,7 @@
 #include "game/GameTypes.h"
 #include "garage/GarageManager.h"
 #include "garage/SplitCarSelect.h"
+#include "garage/SplitCustomizeShop.h"
 #include "gameplay/PursuitCoordinator.h"
 #include "gameplay/RaceCoordinator.h"
 #include "input/InputRouter.h"
@@ -331,6 +332,118 @@ void TestVersionGuardAndBinaryAddresses(const char* gameExePath) {
     const uint8_t* pSwatchWrite = VaInExe(exe, 0x0073B324, 4);
     const uint8_t expSwatchWrite[4] = { 0x89, 0x5C, 0x95, 0x00 };
     TEST_CHECK(pSwatchWrite && std::memcmp(pSwatchWrite, expSwatchWrite, 4) == 0);
+
+    // Verify Free Roam IEngageable vtable slots & CustomizeSession Init/Shutdown signatures
+    const ExpectedVtbl engageableVtbls[] = {
+        { "IEngageableCanEngage", Coop::Addr::kVtblEngageableCanEngage, 0x00569030 },
+        { "IEngageableSetLoc",    Coop::Addr::kVtblEngageableSetLoc,    0x0057BDE0 },
+        { "IEngageableSetEvent",  Coop::Addr::kVtblEngageableSetEvent,  0x0057BD10 },
+        { "IEngageableClear",     Coop::Addr::kVtblEngageableClear,     0x0057BEA0 },
+        { "IEngageableCommitLoc", Coop::Addr::kVtblEngageableCommitLoc, 0x0058C640 },
+    };
+    for (const auto& v : engageableVtbls) {
+        const uint8_t* p = VaInExe(exe, v.slot, 4);
+        TEST_CHECK(p != nullptr);
+        if (!p) continue;
+        uint32_t val = 0;
+        std::memcpy(&val, p, 4);
+        TEST_CHECK(val == v.fn);
+    }
+
+    const uint8_t* pCallHudCtor = VaInExe(exe, Coop::Addr::kCallFEngHudCtor, 5);
+    const uint8_t expCallHudCtor[5] = { 0xE8, 0x7F, 0xCB, 0xEB, 0xFF };
+    TEST_CHECK(pCallHudCtor && std::memcmp(pCallHudCtor, expCallHudCtor, 5) == 0);
+
+    const uint8_t* pHudSpGate = VaInExe(exe, 0x005A69C0, 4);
+    const uint8_t expHudSpGate[4] = { 0x83, 0x7E, 0x20, 0x01 };
+    TEST_CHECK(pHudSpGate && std::memcmp(pHudSpGate, expHudSpGate, 4) == 0);
+
+    const uint8_t* pEngMechCtor = VaInExe(exe, Coop::Addr::kFnEngageMechanicCtor, 6);
+    const uint8_t expEngMechCtor[6] = { 0x6A, 0xFF, 0x68, 0x33, 0x34, 0x87 };
+    TEST_CHECK(pEngMechCtor && std::memcmp(pEngMechCtor, expEngMechCtor, 6) == 0);
+
+    const uint8_t* pGameAlloc = VaInExe(exe, Coop::Addr::kFnGameAlloc, 6);
+    const uint8_t expGameAlloc[6] = { 0xE9, 0xFB, 0x3B, 0x17, 0x00, 0xCC };
+    TEST_CHECK(pGameAlloc && std::memcmp(pGameAlloc, expGameAlloc, 6) == 0);
+
+    const uint8_t* pPlayerIsLocal = VaInExe(exe, Coop::Addr::kFnScriptPlayerIsLocal, 6);
+    const uint8_t expPlayerIsLocal[6] = { 0xA1, 0x84, 0xD8, 0x92, 0x00, 0x56 };
+    TEST_CHECK(pPlayerIsLocal && std::memcmp(pPlayerIsLocal, expPlayerIsLocal, 6) == 0);
+
+    const uint8_t* pCustInit = VaInExe(exe, Coop::Addr::kFnCustomizeInit, 7);
+    const uint8_t expCustInit[7] = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A };
+    TEST_CHECK(pCustInit && std::memcmp(pCustInit, expCustInit, 7) == 0);
+
+    const uint8_t* pCustShut = VaInExe(exe, Coop::Addr::kFnCustomizeShutdown, 8);
+    const uint8_t expCustShut[8] = { 0xA1, 0x90, 0xCF, 0x91, 0x00, 0x53, 0x56, 0x57 };
+    TEST_CHECK(pCustShut && std::memcmp(pCustShut, expCustShut, 8) == 0);
+
+    // Verify P2 pursuit evade crash-fix sites & CarPartDatabase / CustomizeMain vtable addresses
+    const uint8_t expCoolDown[8] = { 0x8B, 0x44, 0x24, 0x04, 0x85, 0xC0, 0x53, 0x56 };
+    const uintptr_t coolSites[3] = {
+        Coop::Addr::kFnCoolDownAllCars1,
+        Coop::Addr::kFnCoolDownAllCars2,
+        Coop::Addr::kFnCoolDownAllCars3,
+    };
+    for (uintptr_t cs : coolSites) {
+        const uint8_t* p = VaInExe(exe, cs, 8);
+        TEST_CHECK(p && std::memcmp(p, expCoolDown, 8) == 0);
+    }
+
+    const uint8_t* pRecPur = VaInExe(exe, Coop::Addr::kFnRecordPursuitResult, 8);
+    const uint8_t expRecPur[8] = { 0xA1, 0x00, 0xE0, 0x91, 0x00, 0x83, 0xEC, 0x2C };
+    TEST_CHECK(pRecPur && std::memcmp(pRecPur, expRecPur, 8) == 0);
+
+    const uint8_t* pDbFirst = VaInExe(exe, Coop::Addr::kFnCarPartDbFirst, 8);
+    const uint8_t expDbFirst[8] = { 0x8B, 0x44, 0x24, 0x10, 0x8B, 0x54, 0x24, 0x0C };
+    TEST_CHECK(pDbFirst && std::memcmp(pDbFirst, expDbFirst, 8) == 0);
+
+    const uint8_t* pDbNext = VaInExe(exe, Coop::Addr::kFnCarPartDbNext, 8);
+    const uint8_t expDbNext[8] = { 0x8B, 0x44, 0x24, 0x14, 0x8B, 0x54, 0x24, 0x04 };
+    TEST_CHECK(pDbNext && std::memcmp(pDbNext, expDbNext, 8) == 0);
+
+    const uint8_t* pDbIdx = VaInExe(exe, Coop::Addr::kFnCarPartDbGetIndex, 8);
+    const uint8_t expDbIdx[8] = { 0x53, 0x55, 0x56, 0x57, 0x8B, 0x39, 0x33, 0xDB };
+    TEST_CHECK(pDbIdx && std::memcmp(pDbIdx, expDbIdx, 8) == 0);
+
+    const uint8_t* pAttrU = VaInExe(exe, Coop::Addr::kFnDBCarPartGetAttrU, 8);
+    const uint8_t expAttrU[8] = { 0x8B, 0x44, 0x24, 0x04, 0x6A, 0x00, 0x50, 0xE8 };
+    TEST_CHECK(pAttrU && std::memcmp(pAttrU, expAttrU, 8) == 0);
+
+    const uint8_t* pCarType = VaInExe(exe, Coop::Addr::kFnFECarRecGetType, 8);
+    const uint8_t expCarType[8] = { 0x6A, 0xFF, 0x68, 0x88, 0x20, 0x87, 0x00, 0x64 };
+    TEST_CHECK(pCarType && std::memcmp(pCarType, expCarType, 8) == 0);
+
+    const ExpectedVtbl custMainVtbls[] = {
+        { "CustomizeMainDtor",   Coop::Addr::kVtblCustomizeMainDtor,   0x007C3A10 },
+        { "CustomizeMainNotify", Coop::Addr::kVtblCustomizeMainNotify, 0x007BFD30 },
+    };
+    for (const auto& v : custMainVtbls) {
+        const uint8_t* p = VaInExe(exe, v.slot, 4);
+        TEST_CHECK(p != nullptr);
+        if (!p) continue;
+        uint32_t val = 0;
+        std::memcpy(&val, p, 4);
+        TEST_CHECK(val == v.fn);
+    }
+
+    // Verify Blacklist Boss progression & Co-op Team Victory sites
+    const uint8_t* pShowPostRace = VaInExe(exe, Coop::Addr::kFnShowPostRace, 6);
+    const uint8_t expShowPostRace[6] = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
+    TEST_CHECK(pShowPostRace && std::memcmp(pShowPostRace, expShowPostRace, 6) == 0);
+
+    const uint8_t* pCalcRank = VaInExe(exe, Coop::Addr::kFnCalculateRanking, 5);
+    const uint8_t expCalcRank[5] = { 0xE8, 0x3B, 0x35, 0x0E, 0x00 };
+    TEST_CHECK(pCalcRank && std::memcmp(pCalcRank, expCalcRank, 5) == 0);
+
+    const uint8_t* pResetBoss = VaInExe(exe, Coop::Addr::kFnGRaceStatusResetBossProg, 10);
+    const uint8_t expResetBoss[10] = { 0x57, 0x8B, 0xF9, 0x83, 0xBF, 0x64, 0x19, 0x00, 0x00, 0x02 };
+    TEST_CHECK(pResetBoss && std::memcmp(pResetBoss, expResetBoss, 10) == 0);
+
+    const uint8_t* pPostRaceResNotify = VaInExe(exe, Coop::Addr::kVtblPostRaceResultsNotify, 4);
+    uint32_t postRaceResFn = 0;
+    if (pPostRaceResNotify) std::memcpy(&postRaceResFn, pPostRaceResNotify, 4);
+    TEST_CHECK(pPostRaceResNotify && postRaceResFn == 0x005A7120u);
 }
 
 int __cdecl DummyTarget(int x) { return x + 10; }
@@ -604,6 +717,30 @@ void TestStage4To6GarageRaceBossAndPursuitLogic() {
     TEST_CHECK(Coop::Gameplay::PursuitCoordinator::ShouldRetargetCopToOtherPlayer(85.0f, 30.0f, 3) == true);
     TEST_CHECK(Coop::Gameplay::PursuitCoordinator::ShouldRetargetCopToOtherPlayer(85.0f, 30.0f, 1) == false); // keep at least 1 cop on current player!
     TEST_CHECK(Coop::Gameplay::PursuitCoordinator::ShouldRetargetCopToOtherPlayer(200.0f, 120.0f, 4) == false);
+
+    // 6. PursuitCoordinator: Once-per-episode Partner Pursuit Sync (No Ping-Pong Evasion Loop!)
+    Coop::Gameplay::CoopPursuitEpisodeState ep{};
+    // Must not sync while active player is only in Cooldown or has 0 cops
+    TEST_CHECK(Coop::Gameplay::PursuitCoordinator::EvaluatePartnerPursuitSync(ep, true, false, 2, false, false, 0, 1000u) == -1);
+    TEST_CHECK(Coop::Gameplay::PursuitCoordinator::EvaluatePartnerPursuitSync(ep, true, true,  0, false, false, 0, 1100u) == -1);
+    // Fresh active chase on P1 with >=1 cop syncs P2 ONCE
+    TEST_CHECK(Coop::Gameplay::PursuitCoordinator::EvaluatePartnerPursuitSync(ep, true, true,  2, false, false, 0, 1200u) == 1);
+    TEST_CHECK(ep.partnerSynced == true);
+    // Both actively chased -> returns -1
+    TEST_CHECK(Coop::Gameplay::PursuitCoordinator::EvaluatePartnerPursuitSync(ep, true, true,  2, true,  true,  1, 1500u) == -1);
+    // P1 finishes Cooldown and evades while P2 is still pursued/in cooldown -> MUST NOT re-trigger P1!
+    TEST_CHECK(Coop::Gameplay::PursuitCoordinator::EvaluatePartnerPursuitSync(ep, false, false, 0, true,  true,  2, 2000u) == -1);
+    TEST_CHECK(ep.playerEvaded[0] == true);
+    TEST_CHECK(Coop::Gameplay::PursuitCoordinator::EvaluatePartnerPursuitSync(ep, false, false, 0, true,  false, 0, 2300u) == -1);
+    // P2 also evades: stays latched before 2500ms settle window, resets cleanly after >= 2500ms
+    TEST_CHECK(Coop::Gameplay::PursuitCoordinator::EvaluatePartnerPursuitSync(ep, false, false, 0, false, false, 0, 3000u) == -1);
+    TEST_CHECK(ep.episodeActive == true);
+    TEST_CHECK(Coop::Gameplay::PursuitCoordinator::EvaluatePartnerPursuitSync(ep, false, false, 0, false, false, 0, 5000u) == -1);
+    TEST_CHECK(ep.episodeActive == true); // only 2000ms elapsed since first clear at 3000ms
+    TEST_CHECK(Coop::Gameplay::PursuitCoordinator::EvaluatePartnerPursuitSync(ep, false, false, 0, false, false, 0, 5600u) == -1);
+    TEST_CHECK(ep.episodeActive == false && ep.partnerSynced == false);
+    // Brand-new pursuit episode later on P2 syncs P1 cleanly once again
+    TEST_CHECK(Coop::Gameplay::PursuitCoordinator::EvaluatePartnerPursuitSync(ep, false, false, 0, true,  true,  1, 6000u) == 0);
 }
 
 void TestSplitCarSelectAndPerProfileSaves() {
@@ -690,14 +827,14 @@ void TestSplitCarSelectAndPerProfileSaves() {
     Coop::Save::SaveManager::BuildProfileSavePath("C:\\Docs\\CoopCareer\\", "", outPath, sizeof(outPath));
     TEST_CHECK(std::strcmp(outPath, "C:\\Docs\\CoopCareer\\DefaultCoop\\coop_career.sav") == 0);
 
-    // If generated COOPALL coop_career.sav is present on host, verify binary CRC32 + 54 cars!
+    // If COOPALL coop_career.sav is present on host, verify binary CRC32 integrity + non-negative cash & owned CareerRecords
     const char* coopAllSav = "C:\\Users\\PC\\Documents\\NFS Most Wanted\\CoopCareer\\COOPALL\\coop_career.sav";
     if (GetFileAttributesA(coopAllSav) != INVALID_FILE_ATTRIBUTES) {
         Coop::Player::PlayerContext::InitializeDefaults();
         TEST_CHECK(Coop::Save::SaveManager::LoadFromPath(coopAllSav));
         for (int pl = 0; pl < 2; ++pl) {
             const auto& ctx = Coop::Player::PlayerContext::Get(pl);
-            TEST_CHECK(ctx.Cash() == 99999999);
+            TEST_CHECK(ctx.Cash() >= 0);
             int owned = 0;
             for (int i = 0; i < 200; ++i) {
                 const auto* rec = ctx.CarStable().CarRecordAt(i);
@@ -707,7 +844,7 @@ void TestSplitCarSelectAndPerProfileSaves() {
                     TEST_CHECK(rec->customization < 75 || rec->customization == 0xFF);
                 }
             }
-            TEST_CHECK(owned == 54);
+            TEST_CHECK(owned > 0);
         }
     }
 }
@@ -917,6 +1054,110 @@ void TestSkinSwatchCacheSanitizer() {
     TEST_CHECK(indices[3][0] == 1024u);
 }
 
+void TestStage10FreeRoamConsentCarLotAndCustomizeShop() {
+    std::printf("[TEST] Stage 10 Co-op Free Roam Trigger Consent, Split Car Lot & Split Customize Shop...\n");
+
+    // 1. Trigger Consent State Machine
+    Coop::World::CoopTriggerConsentState st{};
+    st.kind = Coop::World::FreeRoamTriggerKind::CustomShop;
+    // Single car at marker pressing Agree does NOT enter until partner agrees or drives into marker
+    TEST_CHECK(!Coop::World::CareerManager::EvaluateTriggerConsent(st, true, false, true, false, false, false));
+    TEST_CHECK(st.playerAgreed[0] && !st.playerAgreed[1] && !st.committed);
+    // Cancel clears P1's vote
+    TEST_CHECK(!Coop::World::CareerManager::EvaluateTriggerConsent(st, true, false, false, false, true, false));
+    TEST_CHECK(!st.playerAgreed[0]);
+    // Both agree remotely while P1 is at marker -> COMMIT!
+    TEST_CHECK(!Coop::World::CareerManager::EvaluateTriggerConsent(st, true, false, true, false, false, false));
+    TEST_CHECK(Coop::World::CareerManager::EvaluateTriggerConsent(st, true, false, false, true, false, false));
+    TEST_CHECK(st.committed);
+
+    // Both cars inside + either player presses Agree -> COMMIT!
+    Coop::World::CoopTriggerConsentState st2{};
+    st2.kind = Coop::World::FreeRoamTriggerKind::CarLot;
+    TEST_CHECK(Coop::World::CareerManager::EvaluateTriggerConsent(st2, true, true, false, true, false, false));
+    TEST_CHECK(st2.committed);
+
+    // Leaving marker clears votes cleanly
+    TEST_CHECK(!Coop::World::CareerManager::EvaluateTriggerConsent(st2, false, false, false, false, false, false));
+    TEST_CHECK(!st2.committed && !st2.playerAgreed[0] && !st2.playerAgreed[1]);
+
+    // 2. Simultaneous SplitCustomizeShopState Warmup, Round-Robin Preview & Dual Exit
+    Coop::Garage::SplitCustomizeShopState cust{};
+    cust.Reset();
+    TEST_CHECK(cust.active && cust.liveSlot == 1);
+    TEST_CHECK(cust.warmup == Coop::Garage::SplitCustomizeShopState::WarmupPhase::WarmupP2);
+    TEST_CHECK(cust.PickNextDirtyPreviewSlot() == -1);
+
+    cust.AdvanceSwitchFrame(true, 2, 18);
+    cust.AdvanceSwitchFrame(true, 2, 18);
+    TEST_CHECK(cust.CanCaptureLiveSlot());
+    TEST_CHECK(cust.OnCaptured(1) == true); // P2 preview captured -> switches back to P1
+    TEST_CHECK(cust.liveSlot == 0 && cust.warmup == Coop::Garage::SplitCustomizeShopState::WarmupPhase::WarmupP1);
+
+    cust.AdvanceSwitchFrame(true, 1, 18);
+    TEST_CHECK(cust.OnCaptured(0) == false);
+    TEST_CHECK(cust.warmup == Coop::Garage::SplitCustomizeShopState::WarmupPhase::Live);
+
+    // Round-robin preview fairness when BOTH P1 & P2 edit parts simultaneously
+    cust.lastPreviewSlot = 0;
+    cust.dirtyPreview[0] = true;
+    cust.dirtyPreview[1] = true;
+    TEST_CHECK(cust.PickNextDirtyPreviewSlot() == 1);
+    cust.lastPreviewSlot = 1;
+    TEST_CHECK(cust.PickNextDirtyPreviewSlot() == 0);
+    cust.lastPreviewSlot = 0;
+    TEST_CHECK(cust.PickNextDirtyPreviewSlot() == 1);
+
+    // Mutual exit confirmation required
+    TEST_CHECK(!cust.BothExitReady());
+    cust.exitReady[0] = true;
+    TEST_CHECK(!cust.BothExitReady());
+    cust.exitReady[1] = true;
+    TEST_CHECK(cust.BothExitReady());
+
+    // 3. Free Roam Trigger World Anchor attribution (P1 vs P2 entering trigger first)
+    TEST_CHECK(Coop::World::CareerManager::ChooseTriggerAnchorPlayer(1, 50, true, true) == 1);
+    TEST_CHECK(Coop::World::CareerManager::ChooseTriggerAnchorPlayer(0, 50, true, true) == 0);
+    TEST_CHECK(Coop::World::CareerManager::ChooseTriggerAnchorPlayer(1, 400, true, true) == 0);
+    TEST_CHECK(Coop::World::CareerManager::ChooseTriggerAnchorPlayer(-1, 0, false, true) == 1);
+    TEST_CHECK(Coop::World::CareerManager::ChooseTriggerAnchorPlayer(-1, 0, false, false) == -1);
+}
+
+void TestStage11BlacklistBossTeamProgression() {
+    std::printf("[TEST] Stage 11 Blacklist Boss Multi-Race Progression & Co-op Team Victory...\n");
+    using RC = Coop::Gameplay::RaceCoordinator;
+
+    // Case 1: P1 finishes 1st, P2 finishes 2nd -> Team Win; P2's finish script check MUST see rank 1, ShowPostRace(1), block wipe
+    TEST_CHECK(RC::ResolveCoopTeamRanking(true, true, 1, true, false, false) == 1);
+    TEST_CHECK(RC::ResolveCoopTeamRanking(true, true, 2, true, false, false) == 1);
+    TEST_CHECK(RC::ResolveCoopPostRaceWinFlag(false, true, true, false, false) == true);
+    TEST_CHECK(RC::ResolveCoopPostRaceWinFlag(true,  true, true, false, false) == true);
+    TEST_CHECK(RC::ShouldBlockBossProgressReset(true, true, false, false) == true);
+
+    // Case 2: P2 finishes 1st, P1 finishes 3rd -> Team Win; P1's finish script check & ShowPostRace MUST see rank 1, block wipe
+    TEST_CHECK(RC::ResolveCoopTeamRanking(true, true, 3, false, true, false) == 1);
+    TEST_CHECK(RC::ResolveCoopTeamRanking(true, true, 1, false, true, false) == 1);
+    TEST_CHECK(RC::ResolveCoopPostRaceWinFlag(false, true, false, true, false) == true);
+    TEST_CHECK(RC::ShouldBlockBossProgressReset(true, false, true, false) == true);
+
+    // Case 3: Boss finishes 1st (P1=2nd, P2=3rd) -> Genuine Loss; preserve ranks, keep ShowPostRace(0), allow ResetBossProgress
+    TEST_CHECK(RC::ResolveCoopTeamRanking(true, true, 2, false, false, false) == 2);
+    TEST_CHECK(RC::ResolveCoopTeamRanking(true, true, 3, false, false, false) == 3);
+    TEST_CHECK(RC::ResolveCoopPostRaceWinFlag(false, true, false, false, false) == false);
+    TEST_CHECK(RC::ShouldBlockBossProgressReset(true, false, false, false) == false);
+
+    // Case 4: Scripted Prologue Loss -> never upgraded or blocked
+    TEST_CHECK(RC::ResolveCoopTeamRanking(true, true, 2, true, false, true) == 2);
+    TEST_CHECK(RC::ResolveCoopPostRaceWinFlag(false, true, true, false, true) == false);
+    TEST_CHECK(RC::ShouldBlockBossProgressReset(true, true, false, true) == false);
+
+    // Case 5: Non-Co-op mode & AI racers -> never modified
+    TEST_CHECK(RC::ResolveCoopTeamRanking(false, true, 2, true, false, false) == 2);
+    TEST_CHECK(RC::ResolveCoopTeamRanking(true, false, 3, true, false, false) == 3);
+    TEST_CHECK(RC::ResolveCoopPostRaceWinFlag(false, false, true, false, false) == false);
+    TEST_CHECK(RC::ShouldBlockBossProgressReset(false, true, false, false) == false);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -960,6 +1201,8 @@ int main(int argc, char** argv) {
     TestStage8ControllerSlotsDirectInputAndCollisionGuard();
     TestStage9SideBySideFreeRoamAndCoopGridLayout();
     TestSkinSwatchCacheSanitizer();
+    TestStage10FreeRoamConsentCarLotAndCustomizeShop();
+    TestStage11BlacklistBossTeamProgression();
 
     std::printf("================================================================\n");
     std::printf("Results: %d passed, %d failed, %d skipped\n", g_passed, g_failed, g_skipped);

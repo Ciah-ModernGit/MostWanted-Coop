@@ -53,12 +53,16 @@ namespace {
 
     int       g_lastOrigOpponents      = 0;
     int       g_lastWinningHumanIndex  = -1;
-    uintptr_t g_origGetNumOpponents    = kFnGetNumOpponents;
-    uintptr_t g_origGetOpponentChar    = kFnGetOpponentChar;
-    uintptr_t g_origSplitWarp          = kFnSplitWarp;
-    uintptr_t g_origInitRacersFinish   = kFnInitRacersFinish;
-    uintptr_t g_origGetCareerWinCash   = kFnGetCareerWinCash;
-    uintptr_t g_origKnockOut           = kFnKnockOut;
+    uintptr_t g_origGetNumOpponents     = kFnGetNumOpponents;
+    uintptr_t g_origGetOpponentChar     = kFnGetOpponentChar;
+    uintptr_t g_origSplitWarp           = kFnSplitWarp;
+    uintptr_t g_origInitRacersFinish    = kFnInitRacersFinish;
+    uintptr_t g_origGetCareerWinCash    = kFnGetCareerWinCash;
+    uintptr_t g_origKnockOut            = kFnKnockOut;
+    void*     g_origCalculateRanking    = nullptr;
+    void*     g_origShowPostRace        = nullptr;
+    void*     g_origResetBossProgress   = nullptr;
+    uintptr_t g_origPostRaceResultsNotify = 0x005A7120;
 
     void* ResolveRacerSimable(uint8_t* racerInfo) {
         if (!racerInfo) return nullptr;
@@ -86,6 +90,35 @@ namespace {
         return -1;
     }
 
+    // Finds the live GRacerInfo* of the Co-op Career human player (P1 or P2) who genuinely
+    // finished in 1st place during the current Career event.
+    uint8_t* FindWinningHumanRacerInfo(int* outPlayerIdx) {
+        if (outPlayerIdx) *outPlayerIdx = -1;
+        uint8_t* rs = Game::MemAt<uint8_t*>(Addr::kGRaceStatusPtr);
+        if (!rs || Game::MemField<int>(rs, 0x1964) != 2) return nullptr;
+
+        const int count = reinterpret_cast<int(__thiscall*)(void*)>(kFnGetRacerCount)(rs);
+        for (int i = 0; i < count && i < 16; ++i) {
+            uint8_t* ri = reinterpret_cast<uint8_t*(__thiscall*)(void*, int)>(kFnGetRacerInfo)(rs, i);
+            if (!ri) continue;
+            void* sim = ResolveRacerSimable(ri);
+            const int pIdx = GetPlayerIndexForSimable(sim);
+            if (pIdx != 0 && pIdx != 1) continue;
+
+            const bool finished = Game::MemField<uint8_t>(ri, 0x21) != 0;
+            const int  ranking  = Game::MemField<int>(ri, 0x10);
+            const bool dnf      = Game::MemField<uint8_t>(ri, 0x1C) != 0;
+            const bool busted   = Game::MemField<uint8_t>(ri, 0x1D) != 0;
+            const bool ko       = Game::MemField<uint8_t>(ri, 0x1E) != 0;
+            const bool totaled  = Game::MemField<uint8_t>(ri, 0x1F) != 0;
+            if (finished && ranking == 1 && !dnf && !busted && !ko && !totaled) {
+                if (outPlayerIdx) *outPlayerIdx = pIdx;
+                return ri;
+            }
+        }
+        return nullptr;
+    }
+
     int __cdecl Hook_InitRacersGetUserMode() {
         int raw = Game::MemAt<int>(Addr::kSimUserMode);
         bool allowQR = Core::ConfigurationManager::Get().maxAIRacers > 0;
@@ -94,6 +127,7 @@ namespace {
     }
 
     int __fastcall Hook_GetNumOpponents(void* raceParams, void*) {
+        g_lastWinningHumanIndex = -1;
         using OrigFn = int(__thiscall*)(void*);
         int orig = reinterpret_cast<OrigFn>(g_origGetNumOpponents)(raceParams);
         g_lastOrigOpponents = orig;
@@ -196,6 +230,7 @@ namespace {
     }
 
     void __cdecl Hook_SplitWarp() {
+        g_lastWinningHumanIndex = -1;
         reinterpret_cast<void(__cdecl*)()>(g_origSplitWarp)();
         if (Game::MemAt<int>(Addr::kSimUserMode) == 1) {
             ArrangeCoopStartingGrid();
@@ -203,11 +238,119 @@ namespace {
     }
 
     void __fastcall Hook_InitRacersFinish(void* gMgr, void*, void* arg) {
+        g_lastWinningHumanIndex = -1;
         using FinishFn = void(__thiscall*)(void*, void*);
         reinterpret_cast<FinishFn>(g_origInitRacersFinish)(gMgr, arg);
         if (Game::MemAt<int>(Addr::kSimUserMode) == 1) {
             ArrangeCoopStartingGrid();
         }
+    }
+
+    // Hook 1: Detour GRaceStatus::CalculateRanking (0x006058B0) so any Co-op Career human finisher
+    // receives ranking == 1 whenever P1 OR P2 finished 1st (ensuring ShowWinningPostRaceScreen).
+    int __cdecl Hook_CalculateRanking(void* simable, int currentRanking) {
+        using OrigFn = int(__cdecl*)(void*, int);
+        if (!World::CareerManager::IsCoopCareerSplitActive()) {
+            return reinterpret_cast<OrigFn>(g_origCalculateRanking)(simable, currentRanking);
+        }
+
+        int rank = currentRanking;
+        uint8_t* rs = Game::MemAt<uint8_t*>(Addr::kGRaceStatusPtr);
+        if (rs && Game::MemField<int>(rs, 0x1964) != 1 && simable) {
+            void** vt = *reinterpret_cast<void***>(simable);
+            const bool simIsPlayer = (vt && vt[0x24 / 4])
+                ? (reinterpret_cast<uint8_t(__thiscall*)(void*)>(vt[0x24 / 4])(simable) != 0)
+                : false;
+            if (simIsPlayer &&
+                reinterpret_cast<int(__thiscall*)(void*)>(Addr::kFnGRaceStatusGetRaceType)(rs) == 5) {
+                reinterpret_cast<void(__thiscall*)(void*)>(Addr::kFnGRaceStatusUpdateStats)(rs);
+                reinterpret_cast<void(__thiscall*)(void*)>(Addr::kFnGRaceStatusSortRacers)(rs);
+                uint8_t* ri = reinterpret_cast<uint8_t*(__thiscall*)(void*, void*)>(Addr::kFnGRaceStatusFindRacer)(rs, simable);
+                if (ri) {
+                    rank = Game::MemField<int>(ri, 0x10);
+                }
+            }
+        }
+
+        const bool isHuman = (GetPlayerIndexForSimable(simable) >= 0);
+        int winIdx = -1;
+        FindWinningHumanRacerInfo(&winIdx);
+        const int finalRank = RaceCoordinator::ResolveCoopTeamRanking(
+            true, isHuman, rank, winIdx == 0, winIdx == 1, false);
+        if (finalRank != rank) {
+            Core::Logger::Info(
+                "RaceCoordinator::CalculateRanking: Co-op Team Victory elevated script ranking (%d -> %d) via Player %d.",
+                rank, finalRank, winIdx + 1);
+        }
+        return finalRank;
+    }
+
+    // Hook 2: Detour ShowPostRace (0x0060AC20) so finishing 2nd human never downgrades a Team Victory
+    // to ShowPostRace(0) (which skips InGamePhotoMaster.fng and aborts Blacklist Boss series).
+    void __cdecl Hook_ShowPostRace(uint8_t won) {
+        using OrigFn = void(__cdecl*)(uint8_t);
+        uint8_t* rs = Game::MemAt<uint8_t*>(Addr::kGRaceStatusPtr);
+        if (World::CareerManager::IsCoopCareerSplitActive() && rs && Game::MemField<int>(rs, 0x1964) == 2) {
+            int winIdx = -1;
+            uint8_t* winRi = FindWinningHumanRacerInfo(&winIdx);
+            void* params = Game::MemField<void*>(rs, 0x1968);
+            const bool isBoss = params && reinterpret_cast<bool(__thiscall*)(void*)>(kFnIsBossRace)(params);
+            const bool effectiveWon = RaceCoordinator::ResolveCoopPostRaceWinFlag(
+                won != 0, true, winIdx == 0, winIdx == 1, false);
+
+            if (won == 0 && effectiveWon) {
+                Core::Logger::Info(
+                    "RaceCoordinator::ShowPostRace: Co-op Team Victory upgrading ShowPostRace(0 -> 1) (BossRace=%d, Winner=Player %d).",
+                    isBoss ? 1 : 0, winIdx + 1);
+            }
+
+            if (effectiveWon && winRi && params) {
+                void* db = Game::MemAt<void*>(Addr::kGRaceDatabasePtr);
+                const uint32_t eventHash = reinterpret_cast<uint32_t(__thiscall*)(void*)>(Addr::kFnGRaceParamsGetHash)(params);
+                if (db && eventHash != 0 &&
+                    reinterpret_cast<uint8_t(__thiscall*)(void*, uint32_t, uint32_t)>(Addr::kFnGRaceDbIsFlagSet)(db, eventHash, 2u) == 0) {
+                    reinterpret_cast<void(__thiscall*)(void*, uint8_t)>(Addr::kFnGRaceDbRecordRaceStats)(db, 1u);
+                    Core::Logger::Info(
+                        "RaceCoordinator::ShowPostRace: ensured Career/Boss completion flag (0x02) on event 0x%08X before PhotoMaster.",
+                        static_cast<unsigned>(eventHash));
+                }
+            }
+
+            reinterpret_cast<OrigFn>(g_origShowPostRace)(effectiveWon ? 1u : 0u);
+            return;
+        }
+        reinterpret_cast<OrigFn>(g_origShowPostRace)(won);
+    }
+
+    // Hook 3: Vtable hook on PostRace_Results.fng NotificationMessage (0x008A170C) so [self+0x1E8]
+    // points at the winning human's GRacerInfo* (fixes false Boss-forfeit prompt when P2 wins 1st).
+    void __fastcall Hook_PostRaceResultsNotify(uint8_t* self, void*, uint32_t msg, uint32_t a2, uint32_t a3, uint32_t a4) {
+        if (self && World::CareerManager::IsCoopCareerSplitActive()) {
+            int winIdx = -1;
+            uint8_t* winRi = FindWinningHumanRacerInfo(&winIdx);
+            if (winRi) {
+                *reinterpret_cast<uint8_t**>(self + 0x1E8) = winRi;
+            }
+        }
+        using OrigFn = void(__thiscall*)(void*, uint32_t, uint32_t, uint32_t, uint32_t);
+        reinterpret_cast<OrigFn>(g_origPostRaceResultsNotify)(self, msg, a2, a3, a4);
+    }
+
+    // Hook 4: Detour GRaceStatus::ResetBossProgress (0x00603220) to block wiping Boss race flags
+    // whenever P1 or P2 legitimately finished 1st.
+    void __fastcall Hook_ResetBossProgress(void* graceStatus, void*) {
+        if (World::CareerManager::IsCoopCareerSplitActive()) {
+            int winIdx = -1;
+            FindWinningHumanRacerInfo(&winIdx);
+            if (RaceCoordinator::ShouldBlockBossProgressReset(true, winIdx == 0, winIdx == 1, false)) {
+                Core::Logger::Info(
+                    "RaceCoordinator::ResetBossProgress: blocked Boss series wipe because Player %d finished 1st.",
+                    winIdx + 1);
+                return;
+            }
+        }
+        using OrigFn = void(__thiscall*)(void*);
+        reinterpret_cast<OrigFn>(g_origResetBossProgress)(graceStatus);
     }
 
     // Called from patched 0x00611B21 inside NotifyRaceFinished when a human player finishes in 1st place!
@@ -405,6 +548,45 @@ bool RaceCoordinator::EvaluateCoopTeamRaceVictory(
     return (p1Ranking == 1) || (p2Ranking == 1);
 }
 
+int RaceCoordinator::ResolveCoopTeamRanking(
+    bool isCoopCareer,
+    bool targetIsHuman,
+    int individualRank,
+    bool p1WonFirst,
+    bool p2WonFirst,
+    bool isScriptedPrologueLoss) {
+    if (!isCoopCareer || !targetIsHuman || isScriptedPrologueLoss) {
+        return individualRank;
+    }
+    if (p1WonFirst || p2WonFirst) {
+        return 1;
+    }
+    return individualRank;
+}
+
+bool RaceCoordinator::ResolveCoopPostRaceWinFlag(
+    bool origWon,
+    bool isCoopCareer,
+    bool p1WonFirst,
+    bool p2WonFirst,
+    bool isScriptedPrologueLoss) {
+    if (!isCoopCareer || isScriptedPrologueLoss) {
+        return origWon;
+    }
+    return origWon || p1WonFirst || p2WonFirst;
+}
+
+bool RaceCoordinator::ShouldBlockBossProgressReset(
+    bool isCoopCareer,
+    bool p1WonFirst,
+    bool p2WonFirst,
+    bool isScriptedPrologueLoss) {
+    if (!isCoopCareer || isScriptedPrologueLoss) {
+        return false;
+    }
+    return p1WonFirst || p2WonFirst;
+}
+
 void RaceCoordinator::InstallLateHooks() {
     Core::HookManager::HookCall(
         "InitRacersGetUserMode",
@@ -432,6 +614,13 @@ void RaceCoordinator::InstallLateHooks() {
         g_origKnockOut = o;
     }
 
+    Core::HookManager::CreateDetour("GRaceStatus::CalculateRanking", Addr::kFnCalculateRanking, reinterpret_cast<void*>(&Hook_CalculateRanking), &g_origCalculateRanking);
+    Core::HookManager::CreateDetour("Race::ShowPostRace", Addr::kFnShowPostRace, reinterpret_cast<void*>(&Hook_ShowPostRace), &g_origShowPostRace);
+    Core::HookManager::CreateDetour("GRaceStatus::ResetBossProgress", Addr::kFnGRaceStatusResetBossProg, reinterpret_cast<void*>(&Hook_ResetBossProgress), &g_origResetBossProgress);
+    if ((o = Core::HookManager::HookVtableSlot("PostRaceResults::Notify", Addr::kVtblPostRaceResultsNotify, reinterpret_cast<void*>(&Hook_PostRaceResultsNotify), 0x005A7120))) {
+        g_origPostRaceResultsNotify = o;
+    }
+
     // Patch 0x00611B21 (8B 10 8B C8 FF 52 1C -> 50 E8 <rel32> 90) so Player 2 finishing 1st in Career
     // awards Co-op Team Victory cleanly to Career Profile[0] without touching NULL Profile[1]!
     const uint8_t expSlot[7] = { 0x8B, 0x10, 0x8B, 0xC8, 0xFF, 0x52, 0x1C };
@@ -441,7 +630,7 @@ void RaceCoordinator::InstallLateHooks() {
     std::memcpy(repSlot + 2, &rel, 4);
     Core::HookManager::PatchBytes("CoopCareerWinnerProfileSlot", kPatchWinnerProfileSlot, repSlot, expSlot, 7);
 
-    Core::Logger::Info("RaceCoordinator hooks installed (Career AI, Blacklist Boss preservation, 2-wide grid, Team Victory).");
+    Core::Logger::Info("RaceCoordinator hooks installed (Career AI, Blacklist Boss progression, 2-wide grid, Team Victory).");
 }
 
 void RaceCoordinator::OnSessionReset() {

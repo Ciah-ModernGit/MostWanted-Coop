@@ -9,6 +9,7 @@
 #include "input/InputRouter.h"
 #include "player/PlayerContext.h"
 #include "render/CameraManager.h"
+#include "ui/NativeUIManager.h"
 #include "world/VehicleManager.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -16,6 +17,7 @@
 #endif
 #include <windows.h>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 namespace Coop::World {
@@ -31,6 +33,355 @@ namespace {
     uintptr_t g_origUpdateCamMovers = Addr::kFnUpdateCamMovers;
     void*     g_origBeginLoadRegion = nullptr;
     void*     g_origEndUnloadRegion = nullptr;
+
+    uintptr_t g_origCanEngage       = 0x00569030;
+    uintptr_t g_origSetLocTrigger   = 0x0057BDE0;
+    uintptr_t g_origSetEventTrigger = 0x0057BD10;
+    uintptr_t g_origClearTrigger    = 0x0057BEA0;
+    uintptr_t g_origCommitLocTransition = 0x0058C640;
+    uintptr_t g_origFEngHudCtor         = Addr::kFnFEngHudCtor;
+    void*     g_origScriptPlayerIsLocal = nullptr;
+
+    CoopTriggerConsentState g_triggerConsent{};
+    FreeRoamTriggerKind     g_lastCommittedKind  = FreeRoamTriggerKind::None;
+    void*                   g_activeEngageable   = nullptr;
+    bool                    g_allowVanillaEngage = false;
+    bool                    g_prevTriggerAgree[2]  = { false, false };
+    bool                    g_prevTriggerCancel[2] = { false, false };
+    int                     g_lastTriggerHitSlot       = -1;
+    DWORD                   g_lastTriggerHitTickMs     = 0;
+    DWORD                   g_pendingLocFallbackUntilMs = 0;
+
+    FreeRoamTriggerKind ClassifyLocationName(const char* locName) {
+        if (!locName || !locName[0]) return FreeRoamTriggerKind::None;
+        if (_stricmp(locName, "safehouse") == 0)  return FreeRoamTriggerKind::SafeHouse;
+        if (_stricmp(locName, "carlot") == 0)     return FreeRoamTriggerKind::CarLot;
+        if (_stricmp(locName, "customshop") == 0) return FreeRoamTriggerKind::CustomShop;
+        return FreeRoamTriggerKind::None;
+    }
+
+    bool IsInFreeRoamCoopTriggerContext() {
+        if (!Core::ConfigurationManager::Get().enabled) return false;
+        if (Game::MemAt<int>(Addr::kSimUserMode) != 1) return false;
+        if (Game::MemAt<int>(Addr::kGameFlowState) != static_cast<int>(Game::FlowState::InGame)) return false;
+        if (CareerManager::IsMovieOrNisPlaying()) return false;
+        uint8_t* raceStatus = Game::MemAt<uint8_t*>(Addr::kGRaceStatusPtr);
+        if (raceStatus && Game::MemField<void*>(raceStatus, 0x1968) != nullptr) return false;
+        if (Gameplay::PursuitCoordinator::GetPlayerHudState(0).inPursuit ||
+            Gameplay::PursuitCoordinator::GetPlayerHudState(1).inPursuit) {
+            return false;
+        }
+        return true;
+    }
+
+    float HorizDistSq(const float* a, const float* b) {
+        const float dx = a[0] - b[0];
+        const float dz = a[2] - b[2];
+        return dx * dx + dz * dz;
+    }
+
+    void* ResolveLiveEngageable() {
+        int n = Game::MemAt<int>(Addr::kLocalPlayerCount);
+        void** list = Game::MemAt<void**>(Addr::kLocalPlayerListPtr);
+        if (!list || n <= 0 || !list[0]) return nullptr;
+        void* localP1 = list[0];
+        void** lpVt = *reinterpret_cast<void***>(localP1);
+        if (!lpVt || !lpVt[8]) return nullptr;
+        void* hud = reinterpret_cast<void*(__thiscall*)(void*)>(lpVt[8])(localP1);
+        if (!hud) return nullptr;
+        void* ucomObj = Game::MemField<void*>(hud, 0x04);
+        if (!ucomObj) return nullptr;
+        return reinterpret_cast<void*(__thiscall*)(void*, uint32_t)>(Addr::kFnUcomFind)(ucomObj, 0x005659C0u);
+    }
+
+    void* __fastcall Hook_FEngHudCtor(void* hud, void*, int hudType, const char* pkgName, void* player, int port) {
+        void* res = reinterpret_cast<void*(__thiscall*)(void*, int, const char*, void*, int)>(g_origFEngHudCtor)(
+            hud, hudType, pkgName, player, port);
+        if (Core::ConfigurationManager::Get().enabled && hud != nullptr && hudType == 3 &&
+            Game::MemField<void*>(hud, 0x328) == nullptr) {
+            void* mem = reinterpret_cast<void*(__cdecl*)(size_t)>(Addr::kFnGameAlloc)(0x58);
+            if (mem) {
+                reinterpret_cast<void*(__thiscall*)(void*, void*, const char*, int)>(Addr::kFnEngageMechanicCtor)(
+                    mem, reinterpret_cast<uint8_t*>(hud) + 0x08, pkgName, port);
+                Game::MemField<void*>(hud, 0x328) = mem;
+                Core::Logger::Info(
+                    "Attached Engage_Mechanic (IEngageable) to Split-Screen P1 HUD (%s) for Co-op Free Roam triggers.",
+                    pkgName ? pkgName : "HUD_Player1.fng");
+            }
+        }
+        return res;
+    }
+
+    bool __cdecl Hook_ScriptPlayerIsLocal(void* simable) {
+        const bool isLocal = reinterpret_cast<bool(__cdecl*)(void*)>(g_origScriptPlayerIsLocal)(simable);
+        if (isLocal && simable != nullptr && Game::MemAt<int>(Addr::kSimUserMode) == 1) {
+            const int n = Game::MemAt<int>(Addr::kLocalPlayerCount);
+            void** list = Game::MemAt<void**>(Addr::kLocalPlayerListPtr);
+            const int limit = (n < 2) ? n : 2;
+            for (int i = 0; i < limit; ++i) {
+                if (!list || !list[i]) continue;
+                void** lpVt = *reinterpret_cast<void***>(list[i]);
+                if (!lpVt || !lpVt[1]) continue;
+                void* pSim = reinterpret_cast<void*(__thiscall*)(void*)>(lpVt[1])(list[i]);
+                if (pSim == simable) {
+                    g_lastTriggerHitSlot   = i;
+                    g_lastTriggerHitTickMs = GetTickCount();
+                    break;
+                }
+            }
+        }
+        return isLocal;
+    }
+
+    void CaptureTriggerWorldPos(CoopTriggerConsentState& st) {
+        Player::PlayerContext::RefreshEngineBindings();
+        void* v1 = Player::PlayerContext::Get(0).Runtime().vehicle;
+        void* v2 = Player::PlayerContext::Get(1).Runtime().vehicle;
+        float pos1[3]{}, pos2[3]{};
+        const bool ok1 = v1 && VehicleManager::GetVehiclePosition(v1, pos1);
+        const bool ok2 = v2 && VehicleManager::GetVehiclePosition(v2, pos2);
+        const uint32_t elapsed = (g_lastTriggerHitTickMs != 0)
+            ? static_cast<uint32_t>(GetTickCount() - g_lastTriggerHitTickMs)
+            : 0xFFFFFFFFu;
+        const int anchor = CareerManager::ChooseTriggerAnchorPlayer(g_lastTriggerHitSlot, elapsed, ok1, ok2);
+        if (anchor == 1) {
+            std::memcpy(st.worldPos, pos2, sizeof(st.worldPos));
+            st.hasWorldPos = true;
+        } else if (anchor == 0) {
+            std::memcpy(st.worldPos, pos1, sizeof(st.worldPos));
+            st.hasWorldPos = true;
+        }
+    }
+
+    DWORD g_lastPursuitBlockToastMs = 0;
+
+    void NotifyPursuitBlocksEntryIfApplicable() {
+        if (!Core::ConfigurationManager::Get().enabled) return;
+        if (Game::MemAt<int>(Addr::kSimUserMode) != 1) return;
+        if (Game::MemAt<int>(Addr::kGameFlowState) != static_cast<int>(Game::FlowState::InGame)) return;
+        if (CareerManager::IsMovieOrNisPlaying()) return;
+        uint8_t* raceStatus = Game::MemAt<uint8_t*>(Addr::kGRaceStatusPtr);
+        if (raceStatus && Game::MemField<void*>(raceStatus, 0x1968) != nullptr) return;
+
+        const bool p0 = Gameplay::PursuitCoordinator::GetPlayerHudState(0).inPursuit;
+        const bool p1 = Gameplay::PursuitCoordinator::GetPlayerHudState(1).inPursuit;
+        if (!p0 && !p1) return;
+
+        const DWORD now = GetTickCount();
+        if (now - g_lastPursuitBlockToastMs < 3000u) return;
+        g_lastPursuitBlockToastMs = now;
+
+        if (p0 && !p1) {
+            UI::NativeUIManager::ShowBannerNotice("WAIT FOR PLAYER 1 TO EVADE POLICE BEFORE ENTERING!", 3000);
+        } else if (!p0 && p1) {
+            UI::NativeUIManager::ShowBannerNotice("WAIT FOR PLAYER 2 TO EVADE POLICE BEFORE ENTERING!", 3000);
+        } else {
+            UI::NativeUIManager::ShowBannerNotice("BOTH PLAYERS MUST EVADE POLICE BEFORE ENTERING!", 3000);
+        }
+    }
+
+    void ResetTriggerConsentState() {
+        g_triggerConsent = CoopTriggerConsentState{};
+        g_activeEngageable = nullptr;
+        g_prevTriggerAgree[0] = g_prevTriggerAgree[1] = false;
+        g_prevTriggerCancel[0] = g_prevTriggerCancel[1] = false;
+    }
+
+    bool __fastcall Hook_CanEngage(void* eng, void*) {
+        if (Game::MemAt<int>(Addr::kSimUserMode) == 1 && Core::ConfigurationManager::Get().enabled) {
+            return g_allowVanillaEngage;
+        }
+        return reinterpret_cast<bool(__thiscall*)(void*)>(g_origCanEngage)(eng);
+    }
+
+    void __fastcall Hook_SetLocationTrigger(void* eng, void*, const char* locName) {
+        reinterpret_cast<void(__thiscall*)(void*, const char*)>(g_origSetLocTrigger)(eng, locName);
+        if (!IsInFreeRoamCoopTriggerContext()) {
+            NotifyPursuitBlocksEntryIfApplicable();
+            return;
+        }
+
+        const FreeRoamTriggerKind kind = ClassifyLocationName(locName);
+        if (kind == FreeRoamTriggerKind::None) return;
+
+        const bool changed = (g_triggerConsent.kind != kind) ||
+                             (_stricmp(g_triggerConsent.locName, locName ? locName : "") != 0);
+        g_activeEngageable = eng;
+        if (changed || !g_triggerConsent.hasWorldPos) {
+            g_triggerConsent = CoopTriggerConsentState{};
+            g_triggerConsent.kind = kind;
+            strncpy_s(g_triggerConsent.locName, sizeof(g_triggerConsent.locName), locName ? locName : "", _TRUNCATE);
+            CaptureTriggerWorldPos(g_triggerConsent);
+            Core::Logger::Info("Co-op Free Roam trigger armed: '%s'", g_triggerConsent.locName);
+        }
+    }
+
+    void __fastcall Hook_SetEventTrigger(void* eng, void*, uint32_t eventId) {
+        reinterpret_cast<void(__thiscall*)(void*, uint32_t)>(g_origSetEventTrigger)(eng, eventId);
+        if (!IsInFreeRoamCoopTriggerContext() || eventId == 0) {
+            if (eventId != 0) NotifyPursuitBlocksEntryIfApplicable();
+            return;
+        }
+
+        const bool changed = (g_triggerConsent.kind != FreeRoamTriggerKind::RaceEvent) ||
+                             (g_triggerConsent.eventId != eventId);
+        g_activeEngageable = eng;
+        if (changed || !g_triggerConsent.hasWorldPos) {
+            g_triggerConsent = CoopTriggerConsentState{};
+            g_triggerConsent.kind    = FreeRoamTriggerKind::RaceEvent;
+            g_triggerConsent.eventId = eventId;
+            CaptureTriggerWorldPos(g_triggerConsent);
+            Core::Logger::Info("Co-op Free Roam race trigger armed: eventId=0x%08X", eventId);
+        }
+    }
+
+    void __fastcall Hook_ClearTrigger(void* eng, void*) {
+        if (Game::MemAt<int>(Addr::kSimUserMode) == 1 && Core::ConfigurationManager::Get().enabled &&
+            g_triggerConsent.kind != FreeRoamTriggerKind::None && g_triggerConsent.hasWorldPos) {
+            Player::PlayerContext::RefreshEngineBindings();
+            void* v1 = Player::PlayerContext::Get(0).Runtime().vehicle;
+            void* v2 = Player::PlayerContext::Get(1).Runtime().vehicle;
+            float p1[3]{}, p2[3]{};
+            constexpr float kKeepSq = 22.0f * 22.0f;
+            bool near1 = v1 && VehicleManager::GetVehiclePosition(v1, p1) && (HorizDistSq(p1, g_triggerConsent.worldPos) <= kKeepSq);
+            bool near2 = v2 && VehicleManager::GetVehiclePosition(v2, p2) && (HorizDistSq(p2, g_triggerConsent.worldPos) <= kKeepSq);
+            if (near1 || near2) {
+                return; // Keep trigger alive as long as at least one player car remains inside the zone!
+            }
+        }
+        ResetTriggerConsentState();
+        reinterpret_cast<void(__thiscall*)(void*)>(g_origClearTrigger)(eng);
+    }
+
+    void __fastcall Hook_DoLocationTransition(void* eng, void*) {
+        g_pendingLocFallbackUntilMs = 0;
+        if (Game::MemAt<int>(Addr::kSimUserMode) == 1 && Core::ConfigurationManager::Get().enabled && eng) {
+            const char* locName = Game::MemField<const char*>(eng, 0x14);
+            if (locName && _stricmp(locName, "customshop") == 0) {
+                uint8_t* db = Game::MemAt<uint8_t*>(Addr::kFEDatabasePtr);
+                uint8_t* prof0 = db ? Game::MemField<uint8_t*>(db, Game::FEDBOff::kUserProfile0) : nullptr;
+                if (prof0) {
+                    const uint32_t curCar = Game::MemField<uint32_t>(prof0, Game::ProfileOff::kCurrentCar);
+                    void* rec = reinterpret_cast<void*(__thiscall*)(void*, uint32_t)>(Addr::kFnGetCarRecordByHandle)(
+                        prof0 + Game::ProfileOff::kCarStable, curCar);
+                    if (rec && Game::MemField<uint8_t>(rec, 0x10) == 0xFFu) {
+                        Core::Logger::Warn(
+                            "Blocked entering customshop because P1 current car handle=0x%08X has customization=0xFF.",
+                            curCar);
+                        UI::NativeUIManager::ShowBannerNotice(
+                            "P1 CAR CANNOT BE CUSTOMIZED (CHANGE CAR IN SAFE HOUSE)", 3500);
+                    }
+                }
+            }
+        }
+        reinterpret_cast<void(__thiscall*)(void*)>(g_origCommitLocTransition)(eng);
+    }
+
+    void CommitFreeRoamTrigger() {
+        void* eng = ResolveLiveEngageable();
+        if (!eng) eng = g_activeEngageable;
+        if (!eng) return;
+
+        const FreeRoamTriggerKind committedKind = g_triggerConsent.kind;
+        g_lastCommittedKind = committedKind;
+        void** engVt = *reinterpret_cast<void***>(eng);
+        if (!engVt) return;
+
+        int n = Game::MemAt<int>(Addr::kLocalPlayerCount);
+        void** list = Game::MemAt<void**>(Addr::kLocalPlayerListPtr);
+        void* localP1 = (list && n > 0) ? list[0] : nullptr;
+        void* simH = localP1 ? Game::MemField<void*>(localP1, 0x298) : nullptr;
+        if (!simH) {
+            simH = Player::PlayerContext::Get(0).Runtime().simable;
+        }
+
+        Core::Logger::Info(
+            "Co-op mutual trigger confirmed (%s, event=0x%08X) -> entering cleanly!",
+            g_triggerConsent.locName[0] ? g_triggerConsent.locName : "race",
+            g_triggerConsent.eventId);
+
+        Garage::GarageManager::EnsurePlayer1RestoredBeforeWorldOrSave();
+
+        g_allowVanillaEngage = true;
+        if (committedKind == FreeRoamTriggerKind::RaceEvent && engVt[8]) {
+            reinterpret_cast<void(__thiscall*)(void*, void*)>(engVt[8])(eng, simH);
+        } else if (engVt[9]) {
+            reinterpret_cast<void(__thiscall*)(void*, void*)>(engVt[9])(eng, simH);
+            if (committedKind != FreeRoamTriggerKind::RaceEvent &&
+                committedKind != FreeRoamTriggerKind::None) {
+                g_pendingLocFallbackUntilMs = GetTickCount() + 250u;
+            }
+        }
+        g_allowVanillaEngage = false;
+
+        ResetTriggerConsentState();
+    }
+
+    void UpdateFreeRoamTriggerConsent() {
+        if (!IsInFreeRoamCoopTriggerContext()) {
+            g_pendingLocFallbackUntilMs = 0;
+            if (g_triggerConsent.kind != FreeRoamTriggerKind::None) {
+                ResetTriggerConsentState();
+            }
+            return;
+        }
+
+        if (g_pendingLocFallbackUntilMs != 0 &&
+            static_cast<int>(GetTickCount() - g_pendingLocFallbackUntilMs) >= 0) {
+            g_pendingLocFallbackUntilMs = 0;
+            void* liveEng = ResolveLiveEngageable();
+            if (liveEng && Game::MemField<const char*>(liveEng, 0x14) != nullptr) {
+                Core::Logger::Info("Co-op Free Roam location fallback: invoking DoLocationTransition directly.");
+                Hook_DoLocationTransition(liveEng, nullptr);
+                return;
+            }
+        }
+
+        if (g_triggerConsent.kind == FreeRoamTriggerKind::None) return;
+
+        Player::PlayerContext::RefreshEngineBindings();
+        void* v1 = Player::PlayerContext::Get(0).Runtime().vehicle;
+        void* v2 = Player::PlayerContext::Get(1).Runtime().vehicle;
+        float pos1[3]{}, pos2[3]{};
+        constexpr float kZoneSq = 24.0f * 24.0f;
+        bool p1In = false;
+        bool p2In = false;
+        if (g_triggerConsent.hasWorldPos) {
+            p1In = v1 && VehicleManager::GetVehiclePosition(v1, pos1) && (HorizDistSq(pos1, g_triggerConsent.worldPos) <= kZoneSq);
+            p2In = v2 && VehicleManager::GetVehiclePosition(v2, pos2) && (HorizDistSq(pos2, g_triggerConsent.worldPos) <= kZoneSq);
+        } else {
+            p1In = (v1 != nullptr);
+            p2In = (v2 != nullptr);
+        }
+
+        if (!p1In && !p2In) {
+            void* oldEng = g_activeEngageable;
+            ResetTriggerConsentState();
+            if (oldEng) {
+                reinterpret_cast<void(__thiscall*)(void*)>(g_origClearTrigger)(oldEng);
+            }
+            return;
+        }
+
+        bool a0 = false, c0 = false, a1 = false, c1 = false;
+        Input::InputRouter::PollPlayerTriggerConsent(0, a0, c0);
+        Input::InputRouter::PollPlayerTriggerConsent(1, a1, c1);
+
+        const bool agreeEdge0  = a0 && !g_prevTriggerAgree[0];
+        const bool agreeEdge1  = a1 && !g_prevTriggerAgree[1];
+        const bool cancelEdge0 = c0 && !g_prevTriggerCancel[0];
+        const bool cancelEdge1 = c1 && !g_prevTriggerCancel[1];
+        g_prevTriggerAgree[0]  = a0;
+        g_prevTriggerAgree[1]  = a1;
+        g_prevTriggerCancel[0] = c0;
+        g_prevTriggerCancel[1] = c1;
+
+        if (CareerManager::EvaluateTriggerConsent(
+                g_triggerConsent, p1In, p2In,
+                agreeEdge0, agreeEdge1, cancelEdge0, cancelEdge1)) {
+            CommitFreeRoamTrigger();
+        }
+    }
 
     bool IsCareerProfilePastIntro(uint8_t* db) {
         if (!db) return false;
@@ -121,6 +472,10 @@ namespace {
         Player::PlayerContext::ResetSessionEventState();
         Gameplay::RaceCoordinator::OnSessionReset();
         Gameplay::PursuitCoordinator::OnRaceOrSessionReset();
+        ResetTriggerConsentState();
+        g_lastTriggerHitSlot        = -1;
+        g_lastTriggerHitTickMs      = 0;
+        g_pendingLocFallbackUntilMs = 0;
         g_collisionVehicle[0] = nullptr;
         g_collisionVehicle[1] = nullptr;
         reinterpret_cast<void(__cdecl*)(uint32_t, int)>(g_origSimInit)(activityHash, userMode);
@@ -223,6 +578,52 @@ int CareerManager::EvaluateCareerAwareUserMode(Game::SessionMode mode, int rawSi
     return rawSimUserMode;
 }
 
+int CareerManager::ChooseTriggerAnchorPlayer(int lastHitSlot, uint32_t elapsedMs, bool p1Valid, bool p2Valid) {
+    if (lastHitSlot == 1 && elapsedMs <= 250u && p2Valid) return 1;
+    if (lastHitSlot == 0 && elapsedMs <= 250u && p1Valid) return 0;
+    return p1Valid ? 0 : (p2Valid ? 1 : -1);
+}
+
+bool CareerManager::EvaluateTriggerConsent(
+    CoopTriggerConsentState& st,
+    bool p1Inside, bool p2Inside,
+    bool p1AgreeEdge, bool p2AgreeEdge,
+    bool p1CancelEdge, bool p2CancelEdge) {
+    st.playerInside[0] = p1Inside;
+    st.playerInside[1] = p2Inside;
+
+    if (!p1Inside && !p2Inside) {
+        st.playerAgreed[0] = false;
+        st.playerAgreed[1] = false;
+        st.committed       = false;
+        return false;
+    }
+
+    if (p1CancelEdge) st.playerAgreed[0] = false;
+    if (p2CancelEdge) st.playerAgreed[1] = false;
+
+    if (p1AgreeEdge) st.playerAgreed[0] = !st.playerAgreed[0];
+    if (p2AgreeEdge) st.playerAgreed[1] = !st.playerAgreed[1];
+
+    const bool mutualVote = st.playerAgreed[0] && st.playerAgreed[1];
+    const bool bothInsideConfirm =
+        p1Inside && p2Inside && (p1AgreeEdge || p2AgreeEdge || st.playerAgreed[0] || st.playerAgreed[1]);
+
+    if (mutualVote || bothInsideConfirm) {
+        st.committed = true;
+        return true;
+    }
+    return false;
+}
+
+const CoopTriggerConsentState& CareerManager::GetFreeRoamTriggerState() {
+    return g_triggerConsent;
+}
+
+FreeRoamTriggerKind CareerManager::LastCommittedTriggerKind() {
+    return g_lastCommittedKind;
+}
+
 void CareerManager::InstallLateHooks() {
     g_coopCareerEnabled = Core::ConfigurationManager::Get().autoEnableCoopCareer;
 
@@ -235,10 +636,10 @@ void CareerManager::InstallLateHooks() {
     }
 
     // Redirect Career-hostile Sim::GetUserMode sites so Career Free Roam + Career Races + Post-Race work in 2P!
+    // (Note: kCallUserModeCalcRank @ 0x006058B0 is detoured directly by RaceCoordinator::Hook_CalculateRanking.)
     const uintptr_t careerSites[] = {
         Addr::kCallUserModeGManager,
         Addr::kCallUserModeIsSplit,
-        Addr::kCallUserModeCalcRank,
         Addr::kCallUserModePostRace,
         Addr::kCallUserModeHandoff,
         Addr::kCallUserModePostClean,
@@ -281,15 +682,40 @@ void CareerManager::InstallLateHooks() {
     const uint8_t repEdiMode5[7] = { 0xF6, 0x87, 0x2C, 0x01, 0x00, 0x00, 0x05 };
     Core::HookManager::PatchBytes("CareerHudSplitFlag",        0x00590069, repEdiMode5, expEdiMode4, 7);
 
-    Core::Logger::Info("CareerManager hooks installed (Co-op Career auto-enable=%d, InGameSplitScreen.bun enabled).", g_coopCareerEnabled ? 1 : 0);
+    // 4) Attach Engage_Mechanic to Split-Screen P1 HUD + track P1/P2 trigger attribution + hook IEngageable!
+    if ((o = Core::HookManager::HookCall("LocalPlayer::FEngHudCtor", Addr::kCallFEngHudCtor, reinterpret_cast<void*>(&Hook_FEngHudCtor), Addr::kFnFEngHudCtor))) {
+        g_origFEngHudCtor = o;
+    }
+    Core::HookManager::CreateDetour("Script::PlayerIsLocal", Addr::kFnScriptPlayerIsLocal, reinterpret_cast<void*>(&Hook_ScriptPlayerIsLocal), &g_origScriptPlayerIsLocal);
+
+    if ((o = Core::HookManager::HookVtableSlot("IEngageable::CanEngage", Addr::kVtblEngageableCanEngage, reinterpret_cast<void*>(&Hook_CanEngage), 0x00569030))) {
+        g_origCanEngage = o;
+    }
+    if ((o = Core::HookManager::HookVtableSlot("IEngageable::SetLocTrigger", Addr::kVtblEngageableSetLoc, reinterpret_cast<void*>(&Hook_SetLocationTrigger), 0x0057BDE0))) {
+        g_origSetLocTrigger = o;
+    }
+    if ((o = Core::HookManager::HookVtableSlot("IEngageable::SetEventTrigger", Addr::kVtblEngageableSetEvent, reinterpret_cast<void*>(&Hook_SetEventTrigger), 0x0057BD10))) {
+        g_origSetEventTrigger = o;
+    }
+    if ((o = Core::HookManager::HookVtableSlot("IEngageable::ClearTrigger", Addr::kVtblEngageableClear, reinterpret_cast<void*>(&Hook_ClearTrigger), 0x0057BEA0))) {
+        g_origClearTrigger = o;
+    }
+    if ((o = Core::HookManager::HookVtableSlot("IEngageable::DoLocTransition", Addr::kVtblEngageableCommitLoc, reinterpret_cast<void*>(&Hook_DoLocationTransition), 0x0058C640))) {
+        g_origCommitLocTransition = o;
+    }
+
+    Core::Logger::Info("CareerManager hooks installed (Co-op Career auto-enable=%d, InGameSplitScreen.bun & Free Roam Triggers enabled).", g_coopCareerEnabled ? 1 : 0);
 }
 
 void CareerManager::OnFrameTick() {
     if (!Core::ConfigurationManager::Get().enabled) return;
     if (Game::MemAt<int>(Addr::kGameFlowState) == static_cast<int>(Game::FlowState::FrontEnd)) {
         g_separationMeters = 0.0f;
+        g_pendingLocFallbackUntilMs = 0;
+        ResetTriggerConsentState();
     }
     UpdateFreeRoamSeparationAndRegroup();
+    UpdateFreeRoamTriggerConsent();
 }
 
 Game::SessionMode CareerManager::CurrentSessionMode() {

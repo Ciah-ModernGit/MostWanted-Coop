@@ -37,6 +37,27 @@ public:
         int p1Ranking,
         int p2Ranking,
         bool isScriptedPrologueLoss);
+
+    static int ResolveCoopTeamRanking(
+        bool isCoopCareer,
+        bool targetIsHuman,
+        int individualRank,
+        bool p1WonFirst,
+        bool p2WonFirst,
+        bool isScriptedPrologueLoss);
+
+    static bool ResolveCoopPostRaceWinFlag(
+        bool origWon,
+        bool isCoopCareer,
+        bool p1WonFirst,
+        bool p2WonFirst,
+        bool isScriptedPrologueLoss);
+
+    static bool ShouldBlockBossProgressReset(
+        bool isCoopCareer,
+        bool p1WonFirst,
+        bool p2WonFirst,
+        bool isScriptedPrologueLoss);
 };
 
 } // namespace Coop::Gameplay

@@ -9,7 +9,7 @@ namespace Coop::Core {
 class ModBootstrap {
 public:
     static constexpr const char* kModName    = "NFSMW Co-op Career Split Screen";
-    static constexpr const char* kModVersion = "1.4.0";
+    static constexpr const char* kModVersion = "1.6.0";
 
     static bool OnProcessAttach(HINSTANCE hModule);
     static void OnProcessDetach();

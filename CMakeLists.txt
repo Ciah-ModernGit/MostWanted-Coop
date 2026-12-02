@@ -39,6 +39,7 @@ set(COOP_CORE_SRCS
     src/world/VehicleManager.cpp
     src/garage/GarageManager.cpp
     src/garage/SplitCarSelect.cpp
+    src/garage/SplitCustomizeShop.cpp
     src/gameplay/RaceCoordinator.cpp
     src/gameplay/PursuitCoordinator.cpp
     src/ui/NativeUIManager.cpp

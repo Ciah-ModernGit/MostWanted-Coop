@@ -50,6 +50,13 @@ public:
 
     static int GetPlayerActionVk(int playerIndex, int actionRow, int slot);
     static bool PollPlayerXInputNav(int playerIndex, bool& outLeft, bool& outRight, bool& outAccept, bool& outBack);
+    static bool PollPlayerNavFull(
+        int playerIndex,
+        bool& outUp, bool& outDown, bool& outLeft, bool& outRight,
+        bool& outAccept, bool& outBack);
+    static bool PollPlayerTriggerConsent(int playerIndex, bool& outAgree, bool& outCancel);
+    static void SetActiveShopMenuPlayer(int playerIndex);
+    static int ActiveShopMenuPlayer();
     static void SetMenuInputBlocked(bool blocked);
     static bool IsMenuInputBlocked();
 

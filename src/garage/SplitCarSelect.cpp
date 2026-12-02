@@ -8,6 +8,7 @@
 #include "input/InputRouter.h"
 #include "player/PlayerContext.h"
 #include "save/SaveManager.h"
+#include "world/CareerManager.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -154,9 +155,11 @@ namespace {
     uint8_t*            g_activeScreen        = nullptr;
     SplitCarSelectState g_state               = {};
     KeyRepeatTracker    g_inputTracker[2]     = {};
-    bool                g_forwardingVanilla   = false;
-    bool                g_committingExit      = false;
-    int                 g_pendingMountSlot    = -1;
+    bool                g_forwardingVanilla    = false;
+    bool                g_committingExit       = false;
+    int                 g_pendingMountSlot     = -1;
+    int                 g_carLotBuyerSlot      = -1;
+    bool                g_wasInCarLotSubDialog = false;
 
     bool IsVkDown(int vk) {
         return vk > 0 && vk < 256 && (GetAsyncKeyState(vk) & 0x8000) != 0;
@@ -195,9 +198,9 @@ namespace {
         uint8_t* db = Game::MemAt<uint8_t*>(Addr::kFEDatabasePtr);
         if (!db) return false;
         const uint32_t gm = Game::MemField<uint32_t>(db, Game::FEDBOff::kGameMode);
-        // Must be Career mode (bit 0) AND NOT Car Lot (bit 15 = 0x8000) / Challenge / My Cars / Quick Race
+        // Must be Career mode (bit 0) AND NOT Challenge / My Cars / Quick Race (Car Lot bit 15 = 0x8000 is allowed!)
         if ((gm & Game::kGameModeCareer) == 0) return false;
-        if ((gm & 0x806Cu) != 0) return false;
+        if ((gm & 0x006Cu) != 0) return false;
 
         // Verify Car_Select.fng still owns this exact pointer before dereferencing any member!
         if (GetLiveCarSelectScreen() != screen) return false;
@@ -214,7 +217,10 @@ namespace {
             if (g_state.active && !g_committingExit) {
                 GarageManager::EnsurePlayer1RestoredBeforeWorldOrSave();
             }
-            g_pendingMountSlot = -1;
+            g_pendingMountSlot     = -1;
+            g_carLotBuyerSlot      = -1;
+            g_wasInCarLotSubDialog = false;
+            Input::InputRouter::SetActiveShopMenuPlayer(0);
             g_state.Clear();
             g_activeScreen = nullptr;
         }
@@ -386,17 +392,24 @@ namespace {
         if (!screen || g_committingExit) return;
         g_committingExit = true;
 
+        const bool keepPurchases = g_state.isCarLot;
         GarageManager::CaptureProfile0IntoContext(g_state.liveSlot);
-        Player::PlayerContext::Get(0).SetCurrentCarHandle(g_state.entryCarHandle[0]);
-        Player::PlayerContext::Get(1).SetCurrentCarHandle(g_state.entryCarHandle[1]);
+        if (!keepPurchases) {
+            Player::PlayerContext::Get(0).SetCurrentCarHandle(g_state.entryCarHandle[0]);
+            Player::PlayerContext::Get(1).SetCurrentCarHandle(g_state.entryCarHandle[1]);
+        }
+
+        const uint32_t p1RestoreHandle = keepPurchases
+            ? Player::PlayerContext::Get(0).CurrentCarHandle()
+            : g_state.entryCarHandle[0];
 
         if (g_state.liveSlot != 0) {
             g_state.liveSlot = 0;
-            MountSlotAndSelectCar(screen, 0, g_state.entryCarHandle[0], 0);
+            MountSlotAndSelectCar(screen, 0, p1RestoreHandle, 0);
         } else {
             GarageManager::ApplyContextIntoProfile0(0);
         }
-        Game::MemField<uint32_t>(screen, 0x68) = g_state.entryCarHandle[0];
+        Game::MemField<uint32_t>(screen, 0x68) = p1RestoreHandle;
         GarageManager::SetActiveShopPlayerIndex(0);
         Save::SaveManager::Save();
 
@@ -405,7 +418,10 @@ namespace {
         reinterpret_cast<NotifyFn>(g_origCarSelectNotify)(screen, kMsgPadBack, nullptr, 0, 0);
         g_forwardingVanilla = false;
 
-        g_pendingMountSlot = -1;
+        g_pendingMountSlot     = -1;
+        g_carLotBuyerSlot      = -1;
+        g_wasInCarLotSubDialog = false;
+        Input::InputRouter::SetActiveShopMenuPlayer(0);
         g_state.Clear();
         g_activeScreen = nullptr;
         g_committingExit = false;
@@ -472,6 +488,25 @@ namespace {
             tr.prevRight = curR;
 
             if (curA && !tr.prevAccept) {
+                if (g_state.isCarLot) {
+                    tr.prevAccept = curA;
+                    if (g_state.liveSlot != pl) {
+                        GarageManager::CaptureProfile0IntoContext(g_state.liveSlot);
+                        g_state.liveSlot = pl;
+                        MountSlotAndSelectCar(screen, pl, g_state.slotCarHandle[pl], 0);
+                    }
+                    g_carLotBuyerSlot      = pl;
+                    g_wasInCarLotSubDialog = false;
+                    Input::InputRouter::SetActiveShopMenuPlayer(pl);
+
+                    Game::MemField<uint32_t>(screen, 0x38) = 0;
+                    g_forwardingVanilla = true;
+                    using NotifyFn = void(__thiscall*)(void*, uint32_t, void*, uint32_t, uint32_t);
+                    reinterpret_cast<NotifyFn>(g_origCarSelectNotify)(screen, kMsgPadAccept, nullptr, 0, 0);
+                    g_forwardingVanilla = false;
+                    Core::Logger::Info("SplitCarSelect Car Lot: Player %d initiated car purchase dialog.", pl + 1);
+                    return;
+                }
                 g_state.ToggleReady(pl);
             }
             tr.prevAccept = curA;
@@ -510,8 +545,11 @@ namespace {
 
     void BeginSplitCarSelectSession(uint8_t* screen) {
         GarageManager::EnsureSyncedWithActiveProfile();
-        g_activeScreen = screen;
-        g_pendingMountSlot = -1;
+        g_activeScreen         = screen;
+        g_pendingMountSlot     = -1;
+        g_carLotBuyerSlot      = -1;
+        g_wasInCarLotSubDialog = false;
+        Input::InputRouter::SetActiveShopMenuPlayer(0);
         g_inputTracker[0].Reset();
         g_inputTracker[1].Reset();
 
@@ -519,31 +557,44 @@ namespace {
         g_inputTracker[0].prevAccept = IsVkDown(VK_RETURN);
         g_inputTracker[0].prevBack   = IsVkDown(VK_ESCAPE);
 
+        uint8_t* db = Game::MemAt<uint8_t*>(Addr::kFEDatabasePtr);
+        const uint32_t gm = db ? Game::MemField<uint32_t>(db, Game::FEDBOff::kGameMode) : 0u;
+        const bool isCarLot = ((gm & 0x8000u) != 0) ||
+                              (World::CareerManager::LastCommittedTriggerKind() == World::FreeRoamTriggerKind::CarLot);
+
         const uint32_t p1Handle = Player::PlayerContext::Get(0).CurrentCarHandle();
         const uint32_t p2Handle = Player::PlayerContext::Get(1).CurrentCarHandle();
-        g_state.Reset(p1Handle, p2Handle);
+        g_state.Reset(p1Handle, p2Handle, isCarLot);
 
         // Warmup step 1: mount Player 2 (slot 1) first so warmup concludes with Player 1 live!
         if (!MountSlotAndSelectCar(screen, 1, p2Handle, 0)) {
-            g_pendingMountSlot = -1;
+            g_pendingMountSlot     = -1;
+            g_carLotBuyerSlot      = -1;
+            g_wasInCarLotSubDialog = false;
+            Input::InputRouter::SetActiveShopMenuPlayer(0);
             g_state.Clear();
             g_activeScreen = nullptr;
             return;
         }
         Core::Logger::Info(
-            "SplitCarSelect ACTIVE: P1 handle=0x%08X, P2 handle=0x%08X (warmup mounting P2 first).",
-            p1Handle, p2Handle);
+            "SplitCarSelect ACTIVE (%s): P1 handle=0x%08X, P2 handle=0x%08X (warmup mounting P2 first).",
+            isCarLot ? "CAR LOT" : "GARAGE", p1Handle, p2Handle);
     }
 
     void* __fastcall Hook_CarSelectDtor(uint8_t* screen, void*, uint32_t flags) {
         if (screen == g_activeScreen) {
             if (!g_committingExit && g_state.active) {
-                GarageManager::CaptureProfile0IntoContext(g_state.liveSlot);
+                const int captureSlot = (g_carLotBuyerSlot >= 0) ? g_carLotBuyerSlot : g_state.liveSlot;
+                GarageManager::CaptureProfile0IntoContext(captureSlot);
+                GarageManager::SanitizeCareerRecords(&Player::PlayerContext::Get(captureSlot).CarStable());
                 GarageManager::ApplyContextIntoProfile0(0);
                 GarageManager::SetActiveShopPlayerIndex(0);
                 Save::SaveManager::Save();
             }
-            g_pendingMountSlot = -1;
+            g_pendingMountSlot     = -1;
+            g_carLotBuyerSlot      = -1;
+            g_wasInCarLotSubDialog = false;
+            Input::InputRouter::SetActiveShopMenuPlayer(0);
             g_state.Clear();
             g_activeScreen = nullptr;
         }
@@ -573,6 +624,27 @@ namespace {
         // Wait for the first kMsgTick so UIQRCarSelect completes its own constructor/init first.
         if (msg == kMsgTick && !CheckIsInSubDialog(screen) && (g_activeScreen != screen || !g_state.active)) {
             BeginSplitCarSelectSession(screen);
+        }
+
+        if (g_state.active && g_state.isCarLot && g_carLotBuyerSlot >= 0) {
+            if (CheckIsInSubDialog(screen)) {
+                g_wasInCarLotSubDialog = true;
+            } else if (msg == kMsgTick && g_wasInCarLotSubDialog) {
+                const int buyer = g_carLotBuyerSlot;
+                GarageManager::CaptureProfile0IntoContext(buyer);
+                auto& buyerCtx = Player::PlayerContext::Get(buyer);
+                GarageManager::SanitizeCareerRecords(&buyerCtx.CarStable());
+                g_state.slotCarHandle[buyer] = buyerCtx.CurrentCarHandle();
+                Save::SaveManager::Save();
+                Core::Logger::Info(
+                    "SplitCarSelect Car Lot purchase dialog closed for Player %d -> cash=$%d, car=0x%08X",
+                    buyer + 1, buyerCtx.Cash(), g_state.slotCarHandle[buyer]);
+                g_carLotBuyerSlot      = -1;
+                g_wasInCarLotSubDialog = false;
+                Input::InputRouter::SetActiveShopMenuPlayer(0);
+                g_state.slotSwitching  = true;
+                g_state.switchFrames   = 0;
+            }
         }
 
         if (g_state.active && !CheckIsInSubDialog(screen)) {
@@ -639,6 +711,14 @@ bool SplitCarSelect::IsActive() {
 bool SplitCarSelect::IsInSubDialog() {
     CleanupIfScreenGone();
     return !IsActive() || CheckIsInSubDialog(g_activeScreen);
+}
+
+bool SplitCarSelect::IsCarLotMode() {
+    return IsActive() && g_state.isCarLot;
+}
+
+int SplitCarSelect::ActiveCarLotBuyerSlot() {
+    return g_carLotBuyerSlot;
 }
 
 int SplitCarSelect::GetLiveRenderSlot() {

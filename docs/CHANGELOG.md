@@ -1,5 +1,29 @@
 # Changelog — NFSMW Co-op Career Split Screen
 
+## [1.6.0] — Simultaneous Split-Screen Shops, Free Roam Locations, Pursuit & Blacklist Boss Fixes
+
+### Added
+- **Free Roam Location Triggers with Co-op Mutual Consent (`CareerManager`)**:
+  - Attached `Engage_Mechanic` (`IEngageable`) to Split-Screen Player 1 HUD (`HUD_Player1.fng` via `Hook_FEngHudCtor @ 0x006E9A7C`), hooked `Script::PlayerIsLocal @ 0x0060A760` + `IEngageable` (`SetLocTrigger`, `SetEventTrigger`, `ClearTrigger`, `DoLocationTransition`), and added live-trigger partner attribution (`ChooseTriggerAnchorPlayer`) so **both Player 1 and Player 2** can discover and enter **Safe Houses, Car Lots, Customize Shops, and Race Events** in Free Roam.
+  - Added mutual consent entry (`EvaluateTriggerConsent`) with on-screen prompts: drive both cars into the marker or vote together to enter cleanly.
+- **True Simultaneous Split-Screen Car Lot & Customize Shop — No `[TAB]` Switching (`SplitCarSelect`, `SplitCustomizeShop`)**:
+  - Upgraded **Car Lot** (`Car_Select.fng`) and built **`SplitCustomizeShop`** (`CustomizeMain` vtable hooks @ `0x008B8088` / `0x008B808C` + `CarPartDatabase @ 0x009B26A8` + `InputRouter::PollPlayerNavFull`).
+  - **Player 1 (Top)** and **Player 2 (Bottom)** now browse, buy cars, and customize **Performance** (7 slots + Junkman), **Parts** (5 slots), and **Visuals** (6 slots) **at the same time** using independent cash wallets, independent 3D turntable previews, and dual Exit confirmations — no `[TAB]` toggling required!
+- **Co-op Pursuit Both-Must-Evade Rule & Free Roam Wait State (`PursuitCoordinator`, `CareerManager`, `NativeUIManager`)**:
+  - If one player evades the police before their partner does, the evaded player drives freely in Rockport while **Safe Houses / Car Lots / Customize Shops stay locked** with clear HUD status (`P1/P2 EVADED! FREE ROAM - WAIT FOR PARTNER` / `GARAGES LOCKED UNTIL BOTH PLAYERS EVADE`) until **both** players evade.
+
+### Fixed
+- **Fixed Blacklist Boss Multi-Race Progression Not Advancing After Wins (`RaceCoordinator`)**:
+  - Root cause: After Human A finished 1st, `AllHumanPlayersDone` waited for Human B (who must finish 2nd/3rd). When Human B crossed the finish line, `GRaceStatus::CalculateRanking @ 0x006058B0` triggered `ShowPostRace(0) @ 0x0060AC20`, skipping `InGamePhotoMaster.fng` (`InGameRivalChallenge.fng` / `SafeHouseRivalChallenge.fng`) and calling `GRaceStatus::ResetBossProgress @ 0x00603220` when closing `PostRace_Results.fng`.
+  - Fix: Detoured `GRaceStatus::CalculateRanking @ 0x006058B0`, `ShowPostRace @ 0x0060AC20`, `GRaceStatus::ResetBossProgress @ 0x00603220`, and hooked `PostRaceResults::Notify @ 0x008A170C` so whenever **Player 1 OR Player 2** finishes 1st, it registers as a **Co-op Team Victory**, prevents false Boss-forfeit dialogs or flag wipes, awards Career/Boss completion, and advances cleanly through multi-race Blacklist Boss challenges to Rival Defeat / Pink Slip!
+- **Fixed Endless Police Pursuit Spawning & Evasion Lockout (`PursuitCoordinator`)**:
+  - Adjusted pursuit reinforcement/cooldown mediation so heat escapes can complete instead of spawning infinite police units that trapped players in endless chases.
+- **Fixed Player 2 Pursuit Evade Crashes (`0x0059019E` & `0x004112DE`) (`PursuitCoordinator`)**:
+  - Detoured `CoolDownAllCars1/2/3` (`0x00590160`, `0x005901E0`, `0x00590260`) and `AICopManager::RecordPursuitResult` (`0x00411240`) to safely bypass `NULL` `FEDatabase->UserProfile[1]` when Player 2 evades a pursuit in Co-op Career.
+
+### Tests
+- Verified **743 passed, 0 failed, 0 skipped** in `CoopCoreTests.exe` (including Stage 10 Free Roam Consent / Split Customize Shop, Stage 11 Blacklist Boss multi-race progression & Team Victory tests, and complete `speed.exe` v1.3 binary audits).
+
 ## [1.5.1] — Native EA Controls UI Polish & Car Skin Compositor Crash Fix
 
 ### Changed

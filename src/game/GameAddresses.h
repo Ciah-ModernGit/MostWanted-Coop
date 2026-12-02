@@ -135,6 +135,44 @@ constexpr uintptr_t kPatchFEJoyLoopLimit    = 0x00559627; // 83 FD 01 -> 83 FD 0
 constexpr uintptr_t kJePressStartSamePort   = 0x007A3F6C; // 74 xx -> 90 90
 constexpr uintptr_t kVtblPressStartNotify   = 0x008B72D0; // 0x007A3F20
 
+// Free Roam World Triggers (IEngageable) & Customize Shop Singleton
+constexpr uintptr_t kCallFEngHudCtor          = 0x006E9A7C; // calls 0x005A6600 inside LocalPlayer::CreateHud
+constexpr uintptr_t kFnFEngHudCtor            = 0x005A6600; // void* __thiscall(void* hud, int hudType, const char* pkgName, void* player, int port)
+constexpr uintptr_t kFnGameAlloc              = 0x00652AD0; // void* __cdecl(size_t size)
+constexpr uintptr_t kFnEngageMechanicCtor     = 0x005A0530; // void* __thiscall(void* mem, void* ucomObj, const char* pkgName, int port)
+constexpr uintptr_t kFnUcomFind               = 0x005D59F0; // void* __thiscall(void* ucomObj, uint32_t handle)
+constexpr uintptr_t kVtblEngageableCanEngage  = 0x008A2500; // orig 0x00569030
+constexpr uintptr_t kVtblEngageableSetLoc     = 0x008A2508; // orig 0x0057BDE0
+constexpr uintptr_t kVtblEngageableSetEvent   = 0x008A250C; // orig 0x0057BD10
+constexpr uintptr_t kVtblEngageableClear      = 0x008A2510; // orig 0x0057BEA0
+constexpr uintptr_t kVtblEngageableCommitLoc  = 0x008A2520; // vt[10] = 0x0058C640 (IEngageable::DoLocationTransition)
+constexpr uintptr_t kFnScriptPlayerIsLocal    = 0x0060A760; // bool __cdecl(void* simable)
+constexpr uintptr_t kCustomizeMgrSingleton   = 0x009B9EC0; // CustomizeSession / FEShoppingCart (+0x1BC = item count)
+constexpr uintptr_t kCustomizeInitFlag       = 0x009B9E8C; // uint8_t
+constexpr uintptr_t kCurrentCustomizeCarPtr  = 0x0091D3D4; // FECarRecord*
+constexpr uintptr_t kFnCustomizeInit         = 0x007C3690; // void __thiscall(void* mgr, int mode, void* carRec)
+constexpr uintptr_t kFnCustomizeShutdown     = 0x007AEB10; // void __thiscall(void* mgr)
+constexpr uintptr_t kFnGetCarRecordByHandle  = 0x0056ECC0; // void* __thiscall(void* carStable, uint32_t handle)
+
+// Pursuit Evade Cooldown & Stats (P2 NULL UserProfile[1] Crash Fix)
+constexpr uintptr_t kFnCoolDownAllCars1      = 0x00590160; // void __cdecl(int playerIdx)
+constexpr uintptr_t kFnCoolDownAllCars2      = 0x005901E0; // void __cdecl(int playerIdx)
+constexpr uintptr_t kFnCoolDownAllCars3      = 0x00590260; // void __cdecl(int playerIdx)
+constexpr uintptr_t kFnCareerRecCoolDown1    = 0x00581FF0; // void __thiscall(void* feCareerRec)
+constexpr uintptr_t kFnCareerRecCoolDown3    = 0x00581F70; // void __thiscall(void* feCareerRec)
+constexpr uintptr_t kFnRecordPursuitResult   = 0x00411240; // void __thiscall(void* copMgr, void* pursuit)
+
+// CarPartDatabase & CustomizeMain (Simultaneous Dual-Player Customization)
+constexpr uintptr_t kCarPartDbSingleton      = 0x009B26A8; // CarPartDatabase
+constexpr uintptr_t kFnCarPartDbFirst        = 0x00747E10; // void* __thiscall(void* db, int carType, int slotId, int a3, int a4)
+constexpr uintptr_t kFnCarPartDbNext         = 0x00747E30; // void* __thiscall(void* db, void* cur, int carType, int slotId, int a3, int a4)
+constexpr uintptr_t kFnCarPartDbGetIndex     = 0x00747BB0; // int __thiscall(void* db, void* part)
+constexpr uintptr_t kFnCarPartDbGetByIndex   = 0x00747C00; // void* __thiscall(void* db, int16_t idx)
+constexpr uintptr_t kFnDBCarPartGetAttrU     = 0x00747AE0; // uint32_t __thiscall(void* part, uint32_t attrHash, uint32_t defVal)
+constexpr uintptr_t kFnFECarRecGetType       = 0x005816B0; // int __thiscall(void* feCarRec)
+constexpr uintptr_t kVtblCustomizeMainDtor   = 0x008B8088; // orig 0x007C3A10
+constexpr uintptr_t kVtblCustomizeMainNotify = 0x008B808C; // orig 0x007BFD30
+
 // Career-Sensitive Sim::GetUserMode Call Sites
 constexpr uintptr_t kCallUserModeGManager   = 0x005FF317; // Site 27: Career world triggers
 constexpr uintptr_t kCallUserModeIsSplit    = 0x00605630; // Site 28: GRaceStatus::IsSplitScreen
@@ -148,5 +186,20 @@ constexpr uintptr_t kCallUserModeInitRacers = 0x0061DC86; // Site 35: Game_InitR
 constexpr uintptr_t kCallUserModePostClean  = 0x006258C1; // Site 36: Post-event cleanup
 constexpr uintptr_t kPatchCopCarSoundJe     = 0x004E643C; // Site 10 branch: 74 08 -> 90 90
 constexpr uintptr_t kPatchSoundAIJe         = 0x007207E7; // Site 45 branch: 74 4C -> 90 90
+
+// Blacklist Boss & Team Victory Post-Race Progression
+constexpr uintptr_t kGRaceDatabasePtr         = 0x0091E004; // GRaceDatabase*
+constexpr uintptr_t kFnGRaceStatusGetRaceType = 0x00404A70; // int __thiscall(void* rs)
+constexpr uintptr_t kFnGRaceStatusFindRacer   = 0x005E8B20; // uint8_t* __thiscall(void* rs, void* simable)
+constexpr uintptr_t kFnGRaceStatusGetWinHuman = 0x005EB4E0; // uint8_t* __thiscall(void* rs)
+constexpr uintptr_t kFnGRaceStatusSortRacers  = 0x005FDE80; // void __thiscall(void* rs)
+constexpr uintptr_t kFnGRaceStatusUpdateStats = 0x006021B0; // void __thiscall(void* rs)
+constexpr uintptr_t kFnGRaceStatusResetBossProg = 0x00603220; // void __thiscall(void* rs)
+constexpr uintptr_t kFnGRaceParamsGetHash     = 0x005FAB40; // uint32_t __thiscall(void* params)
+constexpr uintptr_t kFnGRaceDbIsFlagSet       = 0x005DCA70; // uint8_t __thiscall(void* db, uint32_t hash, uint32_t flag)
+constexpr uintptr_t kFnGRaceDbRecordRaceStats = 0x00602320; // void __thiscall(void* db, uint8_t won)
+constexpr uintptr_t kFnCalculateRanking       = 0x006058B0; // int __cdecl(void* simable, int currentRanking)
+constexpr uintptr_t kFnShowPostRace           = 0x0060AC20; // void __cdecl(uint8_t won)
+constexpr uintptr_t kVtblPostRaceResultsNotify = 0x008A170C; // orig 0x005A7120
 
 } // namespace Coop::Addr

@@ -5,6 +5,7 @@
 #include "game/GameTypes.h"
 #include "garage/GarageManager.h"
 #include "garage/SplitCarSelect.h"
+#include "garage/SplitCustomizeShop.h"
 #include "gameplay/PursuitCoordinator.h"
 #include "input/InputRouter.h"
 #include "player/PlayerContext.h"
@@ -327,18 +328,22 @@ namespace {
         const auto& other = Gameplay::PursuitCoordinator::GetPlayerHudState(1 - playerIdx);
         if (!hs.inPursuit && !other.inPursuit) return;
 
-        const bool flashFast = ((GetTickCount() / 160u) & 1u) != 0;
-        const float panelW   = 292.0f * uiScale;
-        const float panelH   = 40.0f * uiScale;
-        const float x0       = (W - panelW) * 0.5f;
-        const float y1       = halfBottomY - 10.0f * uiScale;
-        const float y0       = y1 - panelH;
+        const bool evadedPartner = (!hs.inPursuit && other.inPursuit);
+        const bool flashFast     = ((GetTickCount() / 160u) & 1u) != 0;
+        const float panelW       = (evadedPartner ? 332.0f : 292.0f) * uiScale;
+        const float panelH       = 40.0f * uiScale;
+        const float x0           = (W - panelW) * 0.5f;
+        const float y1           = halfBottomY - 10.0f * uiScale;
+        const float y0           = y1 - panelH;
 
-        DWORD borderCol = hs.inCooldown ? kColBluePolice : (hs.bustMeter01 > 0.50f && flashFast ? kColRedAlert : kColGold);
+        constexpr DWORD kColEvadedGreen = 0xFF42E868u;
+        DWORD borderCol = evadedPartner ? kColEvadedGreen : (hs.inCooldown ? kColBluePolice : (hs.bustMeter01 > 0.50f && flashFast ? kColRedAlert : kColGold));
         DrawBorderedPanel(dev, x0, y0, x0 + panelW, y1, kColBgDark, borderCol, 2.0f * uiScale);
 
         char header[96] = {};
-        if (hs.isBusted) {
+        if (evadedPartner) {
+            std::snprintf(header, sizeof(header), "P%d EVADED! FREE ROAM - WAIT FOR P%d", playerIdx + 1, (2 - playerIdx));
+        } else if (hs.isBusted) {
             std::snprintf(header, sizeof(header), "P%d  BUSTED!", playerIdx + 1);
         } else if (hs.inCooldown) {
             std::snprintf(header, sizeof(header), "P%d  COOLDOWN   HEAT x%d", playerIdx + 1, hs.heatLevel);
@@ -347,29 +352,37 @@ namespace {
         }
         float txtScale = 0.72f * uiScale;
         float tw = MeasureTextWidth(header, txtScale);
-        DrawTextLine(dev, header, x0 + (panelW - tw) * 0.5f, y0 + 4.0f * uiScale, txtScale, hs.isBusted ? kColRedAlert : kColGoldBright);
+        DrawTextLine(dev, header, x0 + (panelW - tw) * 0.5f, y0 + 4.0f * uiScale, txtScale,
+                     evadedPartner ? kColEvadedGreen : (hs.isBusted ? kColRedAlert : kColGoldBright));
 
-        // Dual progress bars: Left = BUSTED meter, Right = EVADE / COOLDOWN meter
         const float barY0 = y0 + 23.0f * uiScale;
         const float barY1 = y1 - 6.0f * uiScale;
-        const float padX  = 10.0f * uiScale;
-        const float midGap = 10.0f * uiScale;
-        const float barW  = (panelW - padX * 2.0f - midGap) * 0.5f;
+        if (evadedPartner) {
+            static constexpr const char* kLockMsg = "GARAGES LOCKED UNTIL BOTH PLAYERS EVADE";
+            const float lScale = 0.54f * uiScale;
+            const float lw = MeasureTextWidth(kLockMsg, lScale);
+            DrawTextLine(dev, kLockMsg, x0 + (panelW - lw) * 0.5f, barY0 - 1.0f * uiScale, lScale, 0xFFB8F6C8u);
+        } else {
+            // Dual progress bars: Left = BUSTED meter, Right = EVADE / COOLDOWN meter
+            const float padX  = 10.0f * uiScale;
+            const float midGap = 10.0f * uiScale;
+            const float barW  = (panelW - padX * 2.0f - midGap) * 0.5f;
 
-        // Bust bar (left)
-        float bx0 = x0 + padX;
-        DrawSolidRect(dev, bx0, barY0, bx0 + barW, barY1, kColBarTrack);
-        if (hs.bustMeter01 > 0.01f) {
-            DWORD bCol = (hs.bustMeter01 > 0.6f && !flashFast) ? 0xFFFF7040u : kColRedAlert;
-            DrawSolidRect(dev, bx0, barY0, bx0 + barW * hs.bustMeter01, barY1, bCol);
-        }
+            // Bust bar (left)
+            float bx0 = x0 + padX;
+            DrawSolidRect(dev, bx0, barY0, bx0 + barW, barY1, kColBarTrack);
+            if (hs.bustMeter01 > 0.01f) {
+                DWORD bCol = (hs.bustMeter01 > 0.6f && !flashFast) ? 0xFFFF7040u : kColRedAlert;
+                DrawSolidRect(dev, bx0, barY0, bx0 + barW * hs.bustMeter01, barY1, bCol);
+            }
 
-        // Evade / Cooldown bar (right)
-        float ex0 = bx0 + barW + midGap;
-        DrawSolidRect(dev, ex0, barY0, ex0 + barW, barY1, kColBarTrack);
-        if (hs.evadeMeter01 > 0.01f) {
-            DWORD eCol = hs.inCooldown ? kColBluePolice : kColGold;
-            DrawSolidRect(dev, ex0, barY0, ex0 + barW * hs.evadeMeter01, barY1, eCol);
+            // Evade / Cooldown bar (right)
+            float ex0 = bx0 + barW + midGap;
+            DrawSolidRect(dev, ex0, barY0, ex0 + barW, barY1, kColBarTrack);
+            if (hs.evadeMeter01 > 0.01f) {
+                DWORD eCol = hs.inCooldown ? kColBluePolice : kColGold;
+                DrawSolidRect(dev, ex0, barY0, ex0 + barW * hs.evadeMeter01, barY1, eCol);
+            }
         }
 
         // Urgent Partner Rescue Alert when SharedTeamBust is endangered by partner getting pinned!
@@ -398,6 +411,7 @@ namespace {
         if (!Garage::SplitCarSelect::IsActive() || Garage::SplitCarSelect::IsInSubDialog()) return;
 
         constexpr DWORD kColReadyGreen = 0xFF42E868u;
+        const bool isCarLot = Garage::SplitCarSelect::IsCarLotMode();
         const bool ready[2] = {
             Garage::SplitCarSelect::IsPlayerReady(0),
             Garage::SplitCarSelect::IsPlayerReady(1)
@@ -406,14 +420,21 @@ namespace {
         for (int pl = 0; pl < 2; ++pl) {
             const auto& ctx    = Player::PlayerContext::Get(pl);
             const float topY   = (pl == 0 ? 8.0f * uiScale : H * 0.5f + 8.0f * uiScale);
-            const bool isReady = ready[pl];
+            const bool isReady = !isCarLot && ready[pl];
             const DWORD accent = isReady ? kColReadyGreen : (pl == 0 ? kColGold : kColBluePolice);
 
             char badge[140] = {};
-            std::snprintf(
-                badge, sizeof(badge),
-                "PLAYER %d   |   $%d   |   %s",
-                pl + 1, ctx.Cash(), isReady ? "READY" : "SELECTING");
+            if (isCarLot) {
+                std::snprintf(
+                    badge, sizeof(badge),
+                    "PLAYER %d  -  CAR LOT   |   $%d",
+                    pl + 1, ctx.Cash());
+            } else {
+                std::snprintf(
+                    badge, sizeof(badge),
+                    "PLAYER %d   |   $%d   |   %s",
+                    pl + 1, ctx.Cash(), isReady ? "READY" : "SELECTING");
+            }
 
             const float bScale = 0.74f * uiScale;
             const float bw     = MeasureTextWidth(badge, bScale);
@@ -431,20 +452,28 @@ namespace {
                 int rVk = Input::InputRouter::GetPlayerActionVk(0, 3, 0);
                 FormatKeyHint(lVk > 0 ? lVk : VK_LEFT,  kLeft,  sizeof(kLeft),  "LEFT");
                 FormatKeyHint(rVk > 0 ? rVk : VK_RIGHT, kRight, sizeof(kRight), "RIGHT");
-                std::snprintf(
-                    kHint, sizeof(kHint),
-                    isReady ? "[%s] / [ESC] UNLOCK" : "[%s / %s] BROWSE   [ENTER] READY",
-                    isReady ? "ESC" : kLeft, kRight);
+                if (isCarLot) {
+                    std::snprintf(kHint, sizeof(kHint), "[%s / %s] BROWSE   [ENTER / PAD A] BUY CAR   [ESC] EXIT", kLeft, kRight);
+                } else {
+                    std::snprintf(
+                        kHint, sizeof(kHint),
+                        isReady ? "[%s] / [ESC] UNLOCK" : "[%s / %s] BROWSE   [ENTER] READY",
+                        isReady ? "ESC" : kLeft, kRight);
+                }
             } else {
                 FormatKeyHint(Input::InputRouter::GetPlayerActionVk(1, 2, 0), kLeft,  sizeof(kLeft),  "A");
                 FormatKeyHint(Input::InputRouter::GetPlayerActionVk(1, 3, 0), kRight, sizeof(kRight), "D");
                 int accVk = Input::InputRouter::GetPlayerActionVk(1, 0, 0);
                 if (accVk <= 0) accVk = Input::InputRouter::GetPlayerActionVk(1, 4, 0);
                 FormatKeyHint(accVk, kAcc, sizeof(kAcc), "W");
-                std::snprintf(
-                    kHint, sizeof(kHint),
-                    isReady ? "[BRAKE / PAD B] UNLOCK" : "[%s / %s] BROWSE   [%s / PAD A] READY",
-                    kLeft, kRight, kAcc);
+                if (isCarLot) {
+                    std::snprintf(kHint, sizeof(kHint), "[%s / %s] BROWSE   [%s / PAD A] BUY CAR", kLeft, kRight, kAcc);
+                } else {
+                    std::snprintf(
+                        kHint, sizeof(kHint),
+                        isReady ? "[BRAKE / PAD B] UNLOCK" : "[%s / %s] BROWSE   [%s / PAD A] READY",
+                        kLeft, kRight, kAcc);
+                }
             }
 
             const float hScale = 0.58f * uiScale;
@@ -455,7 +484,7 @@ namespace {
             DrawTextLine(dev, kHint, (W - hw) * 0.5f, hy0 + 2.5f * uiScale, hScale, kColSteel);
         }
 
-        if (ready[0] != ready[1]) {
+        if (!isCarLot && ready[0] != ready[1]) {
             const char* waitTxt = ready[0]
                 ? "PLAYER 1 READY  -  WAITING FOR PLAYER 2"
                 : "PLAYER 2 READY  -  WAITING FOR PLAYER 1";
@@ -465,6 +494,228 @@ namespace {
             const float wy1    = H * 0.5f + 11.0f * uiScale;
             DrawBorderedPanel(dev, (W - ww) * 0.5f - 12.0f * uiScale, wy0, (W + ww) * 0.5f + 12.0f * uiScale, wy1, kColBgHeader, kColReadyGreen, 1.8f * uiScale);
             DrawTextLine(dev, waitTxt, (W - ww) * 0.5f, wy0 + 3.0f * uiScale, wScale, kColReadyGreen);
+        }
+    }
+
+    void RenderSplitCustomizeOverlay(IDirect3DDevice9* dev, float W, float H, float uiScale) {
+        if (!Garage::SplitCustomizeShop::IsActive() || Garage::SplitCustomizeShop::IsInSubDialog()) return;
+
+        constexpr DWORD kColActiveGreen = 0xFF42E868u;
+        const DWORD now = GetTickCount();
+        const auto& panel0 = Garage::SplitCustomizeShop::GetPlayerPanel(0);
+        const auto& panel1 = Garage::SplitCustomizeShop::GetPlayerPanel(1);
+
+        for (int pl = 0; pl < 2; ++pl) {
+            const auto& p      = Garage::SplitCustomizeShop::GetPlayerPanel(pl);
+            const float halfY0 = (pl == 0) ? 0.0f : (H * 0.5f);
+            const float halfY1 = (pl == 0) ? (H * 0.5f) : H;
+            const float topY   = halfY0 + 8.0f * uiScale;
+            const DWORD accent = p.exitReady ? kColActiveGreen : (pl == 0 ? kColGold : kColBluePolice);
+
+            // 1. Top compact header bar
+            char badge[140] = {};
+            if (p.exitReady) {
+                std::snprintf(badge, sizeof(badge), "PLAYER %d  |  CUSTOMIZE SHOP  |  $%d  |  READY TO EXIT", pl + 1, p.cash);
+            } else {
+                std::snprintf(badge, sizeof(badge), "PLAYER %d  |  CUSTOMIZE SHOP  |  $%d", pl + 1, p.cash);
+            }
+            const float bScale = 0.70f * uiScale;
+            const float bw     = MeasureTextWidth(badge, bScale);
+            const float bx0    = (W - bw) * 0.5f - 14.0f * uiScale;
+            const float bx1    = (W + bw) * 0.5f + 14.0f * uiScale;
+            const float by1    = topY + 23.0f * uiScale;
+            DrawBorderedPanel(dev, bx0, topY, bx1, by1, kColBgHeader, accent, 2.0f * uiScale);
+            DrawTextLine(dev, badge, (W - bw) * 0.5f, topY + 3.5f * uiScale, bScale, p.exitReady ? kColActiveGreen : kColGoldBright);
+
+            // 2. Left semi-transparent menu panel (~36% screen width so 64% right side shows the 3D car!)
+            const float menuX0 = 16.0f * uiScale;
+            const float menuW  = W * 0.36f;
+            const float menuY0 = by1 + 6.0f * uiScale;
+            const float menuY1 = halfY1 - 28.0f * uiScale;
+            const float menuH  = menuY1 - menuY0;
+            if (menuH > 60.0f * uiScale) {
+                DrawBorderedPanel(dev, menuX0, menuY0, menuX0 + menuW, menuY1, 0xCC0A0D12u, accent, 1.8f * uiScale);
+
+                const char* crumb = "MAIN MENU";
+                char crumbBuf[96] = {};
+                if (p.depth == Garage::CustomizeMenuDepth::SubCategory) {
+                    static constexpr const char* kMainNames[4] = { "PERFORMANCE", "PARTS", "VISUALS", "EXIT" };
+                    std::snprintf(crumbBuf, sizeof(crumbBuf), "%s  >  SELECT CATEGORY",
+                                  kMainNames[p.mainCursor >= 0 && p.mainCursor < 4 ? p.mainCursor : 0]);
+                    crumb = crumbBuf;
+                } else if (p.depth == Garage::CustomizeMenuDepth::ItemBrowser) {
+                    const auto cat = static_cast<Garage::CustomizeMainCat>(p.mainCursor);
+                    const char* subNm = Garage::SplitCustomizeShop::GetSubCategoryName(cat, p.subCursor);
+                    std::snprintf(crumbBuf, sizeof(crumbBuf), "%s (%d/%d)",
+                                  subNm ? subNm : "ITEMS",
+                                  p.itemCount > 0 ? (p.itemCursor + 1) : 0, p.itemCount);
+                    crumb = crumbBuf;
+                }
+                const float cScale = 0.62f * uiScale;
+                DrawTextLine(dev, crumb, menuX0 + 10.0f * uiScale, menuY0 + 6.0f * uiScale, cScale, accent);
+                DrawSolidRect(dev, menuX0 + 8.0f * uiScale, menuY0 + 23.0f * uiScale, menuX0 + menuW - 8.0f * uiScale, menuY0 + 24.5f * uiScale, 0x60FFFFFFu);
+
+                const float listTop = menuY0 + 28.0f * uiScale;
+                const float rowH    = 20.0f * uiScale;
+                const float rScale  = 0.58f * uiScale;
+
+                if (p.depth == Garage::CustomizeMenuDepth::MainCategory) {
+                    static constexpr const char* kMainItems[4] = {
+                        "PERFORMANCE", "PARTS", "VISUALS", "DONE / EXIT SHOP"
+                    };
+                    for (int i = 0; i < 4; ++i) {
+                        const float ry0 = listTop + i * rowH;
+                        const bool sel  = (p.mainCursor == i);
+                        if (sel) {
+                            DrawSolidRect(dev, menuX0 + 6.0f * uiScale, ry0, menuX0 + menuW - 6.0f * uiScale, ry0 + rowH - 2.0f * uiScale, 0x55FFB830u);
+                        }
+                        DWORD txtCol = sel ? kColGoldBright : 0xFFE6ECF2u;
+                        if (i == 3 && p.exitReady) txtCol = kColActiveGreen;
+                        DrawTextLine(dev, kMainItems[i], menuX0 + 12.0f * uiScale, ry0 + 2.5f * uiScale, rScale, txtCol);
+                    }
+                } else if (p.depth == Garage::CustomizeMenuDepth::SubCategory) {
+                    const auto cat = static_cast<Garage::CustomizeMainCat>(p.mainCursor);
+                    const int cnt  = Garage::SplitCustomizeShop::GetSubCategoryCount(cat);
+                    constexpr int kMaxVis = 7;
+                    int startIdx = (p.subCursor >= kMaxVis) ? (p.subCursor - kMaxVis + 1) : 0;
+                    for (int row = 0; row < kMaxVis && (startIdx + row) < cnt; ++row) {
+                        const int idx = startIdx + row;
+                        const float ry0 = listTop + row * rowH;
+                        const bool sel  = (p.subCursor == idx);
+                        if (sel) {
+                            DrawSolidRect(dev, menuX0 + 6.0f * uiScale, ry0, menuX0 + menuW - 6.0f * uiScale, ry0 + rowH - 2.0f * uiScale, 0x55FFB830u);
+                        }
+                        const char* nm = Garage::SplitCustomizeShop::GetSubCategoryName(cat, idx);
+                        DrawTextLine(dev, nm ? nm : "", menuX0 + 12.0f * uiScale, ry0 + 2.5f * uiScale, rScale, sel ? kColGoldBright : 0xFFE6ECF2u);
+                    }
+                } else {
+                    const int cnt = p.itemCount;
+                    constexpr int kMaxVis = 7;
+                    int startIdx = 0;
+                    if (cnt > kMaxVis) {
+                        startIdx = p.itemCursor - (kMaxVis / 2);
+                        if (startIdx < 0) startIdx = 0;
+                        if (startIdx + kMaxVis > cnt) startIdx = cnt - kMaxVis;
+                    }
+                    for (int row = 0; row < kMaxVis && (startIdx + row) < cnt; ++row) {
+                        const int idx   = startIdx + row;
+                        const auto& it  = p.items[idx];
+                        const float ry0 = listTop + row * rowH;
+                        if (ry0 + rowH > menuY1 - 24.0f * uiScale) break;
+                        const bool sel  = (p.itemCursor == idx);
+                        if (sel) {
+                            DrawSolidRect(dev, menuX0 + 6.0f * uiScale, ry0, menuX0 + menuW - 6.0f * uiScale, ry0 + rowH - 2.0f * uiScale, 0x55FFB830u);
+                        }
+
+                        char rightTxt[24] = {};
+                        if (it.installed) {
+                            std::snprintf(rightTxt, sizeof(rightTxt), "[INSTALLED]");
+                        } else if (it.price == 0) {
+                            std::snprintf(rightTxt, sizeof(rightTxt), "FREE");
+                        } else {
+                            std::snprintf(rightTxt, sizeof(rightTxt), "$%d", it.price);
+                        }
+                        const float rw = MeasureTextWidth(rightTxt, rScale);
+                        const DWORD rightCol = it.installed ? kColActiveGreen : (p.cash < it.price ? kColRedAlert : kColGoldBright);
+                        DrawTextLine(dev, rightTxt, menuX0 + menuW - 10.0f * uiScale - rw, ry0 + 2.5f * uiScale, rScale, rightCol);
+                        DrawTextLine(dev, it.label, menuX0 + 12.0f * uiScale, ry0 + 2.5f * uiScale, rScale, sel ? 0xFFFFFFFFu : 0xFFD8E0E8u);
+                    }
+
+                    // Live Performance tier indicator bar
+                    if (p.isPerformance && p.itemCursor >= 0 && p.itemCursor < p.itemCount) {
+                        const float tierY0 = menuY1 - 24.0f * uiScale;
+                        const float tierY1 = menuY1 - 15.0f * uiScale;
+                        const float barW   = (menuW - 24.0f * uiScale) * 0.25f;
+                        const int lvl      = p.items[p.itemCursor].perfLevel;
+                        for (int b = 0; b < 4; ++b) {
+                            const float bx = menuX0 + 12.0f * uiScale + b * (barW + 2.0f * uiScale);
+                            DrawSolidRect(dev, bx, tierY0, bx + barW - 2.0f * uiScale, tierY1, kColBarTrack);
+                            if (b < lvl) {
+                                DrawSolidRect(dev, bx, tierY0, bx + barW - 2.0f * uiScale, tierY1, (lvl >= 4) ? kColActiveGreen : accent);
+                            }
+                        }
+                    }
+                }
+
+                // Transient status feedback inside bottom of panel
+                if (p.statusUntilMs != 0 && static_cast<int32_t>(p.statusUntilMs - now) > 0 && p.statusMsg[0] != '\0') {
+                    const float sScale = 0.56f * uiScale;
+                    DrawTextLine(dev, p.statusMsg, menuX0 + 10.0f * uiScale, menuY1 - 15.0f * uiScale, sScale, kColActiveGreen);
+                }
+            }
+
+            // 3. Bottom compact control hint bar for that player
+            const char* hint = (pl == 0)
+                ? "P1: ARROWS NAV  |  ENTER/SPACE BUY/SELECT  |  ESC/BACK RETURN/EXIT"
+                : "P2: W/S/A/D (NUM) NAV  |  F/Y/PAD A BUY/SELECT  |  Q/E/PAD B RETURN/EXIT";
+            const float hScale = 0.54f * uiScale;
+            const float hw     = MeasureTextWidth(hint, hScale);
+            const float hy0    = halfY1 - 22.0f * uiScale;
+            const float hy1    = halfY1 - 4.0f * uiScale;
+            DrawSolidRect(dev, (W - hw) * 0.5f - 8.0f * uiScale, hy0, (W + hw) * 0.5f + 8.0f * uiScale, hy1, 0xC80B0D10u);
+            DrawTextLine(dev, hint, (W - hw) * 0.5f, hy0 + 2.5f * uiScale, hScale, kColSteel);
+        }
+
+        if (panel0.exitReady != panel1.exitReady) {
+            const char* waitTxt = panel0.exitReady
+                ? "PLAYER 1 READY TO EXIT  -  WAITING FOR PLAYER 2"
+                : "PLAYER 2 READY TO EXIT  -  WAITING FOR PLAYER 1";
+            const float wScale = 0.68f * uiScale;
+            const float ww     = MeasureTextWidth(waitTxt, wScale);
+            const float wy0    = H * 0.5f - 11.0f * uiScale;
+            const float wy1    = H * 0.5f + 11.0f * uiScale;
+            DrawBorderedPanel(dev, (W - ww) * 0.5f - 12.0f * uiScale, wy0, (W + ww) * 0.5f + 12.0f * uiScale, wy1, kColBgHeader, kColActiveGreen, 1.8f * uiScale);
+            DrawTextLine(dev, waitTxt, (W - ww) * 0.5f, wy0 + 3.0f * uiScale, wScale, kColActiveGreen);
+        }
+    }
+
+    void RenderFreeRoamTriggerPrompt(IDirect3DDevice9* dev, float W, float H, float uiScale) {
+        const auto& st = World::CareerManager::GetFreeRoamTriggerState();
+        if (st.kind == World::FreeRoamTriggerKind::None) return;
+
+        const char* title = "ROCKPORT LOCATION";
+        switch (st.kind) {
+            case World::FreeRoamTriggerKind::SafeHouse:  title = "ENTER SAFE HOUSE"; break;
+            case World::FreeRoamTriggerKind::CarLot:     title = "ENTER CAR LOT (SPLIT-SCREEN)"; break;
+            case World::FreeRoamTriggerKind::CustomShop: title = "ENTER ONE-STOP CUSTOMIZE SHOP"; break;
+            case World::FreeRoamTriggerKind::RaceEvent:  title = "ENTER CAREER EVENT"; break;
+            default: break;
+        }
+
+        const bool bothIn = st.playerInside[0] && st.playerInside[1];
+        constexpr DWORD kColReadyGreen = 0xFF42E868u;
+        const DWORD borderCol = bothIn ? kColReadyGreen : kColGold;
+
+        for (int pl = 0; pl < 2; ++pl) {
+            const float baseCenterY = (pl == 0) ? (H * 0.34f) : (H * 0.84f);
+            char statusLine[160] = {};
+            if (bothIn) {
+                std::snprintf(
+                    statusLine, sizeof(statusLine),
+                    "BOTH CARS HERE  |  PRESS %s TO ENTER",
+                    (pl == 0) ? "[ENTER / PAD A]" : "[Y / F / PAD A]");
+            } else {
+                std::snprintf(
+                    statusLine, sizeof(statusLine),
+                    "P1: %s   P2: %s   |   %s",
+                    st.playerAgreed[0] ? "AGREED!" : (st.playerInside[0] ? "AT MARKER" : "FAR"),
+                    st.playerAgreed[1] ? "AGREED!" : (st.playerInside[1] ? "AT MARKER" : "FAR"),
+                    (pl == 0) ? "[ENTER / PAD A] AGREE" : "[Y / F / PAD A] AGREE");
+            }
+
+            const float tScale = 0.72f * uiScale;
+            const float sScale = 0.58f * uiScale;
+            const float tw     = MeasureTextWidth(title, tScale);
+            const float sw     = MeasureTextWidth(statusLine, sScale);
+            const float boxW   = (tw > sw ? tw : sw) + 28.0f * uiScale;
+            const float x0     = (W - boxW) * 0.5f;
+            const float x1     = (W + boxW) * 0.5f;
+            const float y0     = baseCenterY - 24.0f * uiScale;
+            const float y1     = baseCenterY + 22.0f * uiScale;
+
+            DrawBorderedPanel(dev, x0, y0, x1, y1, 0xE20B0E12u, borderCol, 2.0f * uiScale);
+            DrawTextLine(dev, title,      (W - tw) * 0.5f, y0 + 5.0f * uiScale,  tScale, bothIn ? kColReadyGreen : kColGoldBright);
+            DrawTextLine(dev, statusLine, (W - sw) * 0.5f, y0 + 25.0f * uiScale, sScale, 0xFFEAEFF4u);
         }
     }
 
@@ -885,10 +1136,12 @@ void NativeUIManager::OnFrameRender() {
     AdvanceToastQueue(now);
     const bool splitInGame    = Render::SplitScreenRenderer::IsSplitRenderingActive();
     const bool splitCarSelect = Garage::SplitCarSelect::IsActive() && !Garage::SplitCarSelect::IsInSubDialog();
+    const bool splitCustomize = Garage::SplitCustomizeShop::IsActive() && !Garage::SplitCustomizeShop::IsInSubDialog();
+    const bool hasTriggerCard = splitInGame && (World::CareerManager::GetFreeRoamTriggerState().kind != World::FreeRoamTriggerKind::None);
     const bool controlsOpen   = Input::InputRouter::IsControlsMenuOpen();
     const bool hasBanner      = (g_bannerUntilMs != 0 && static_cast<int>(g_bannerUntilMs - now) > 0);
     const bool hasToasts      = (g_toastCount > 0);
-    if (!splitInGame && !splitCarSelect && !controlsOpen && !hasBanner && !hasToasts) return;
+    if (!splitInGame && !splitCarSelect && !splitCustomize && !controlsOpen && !hasBanner && !hasToasts) return;
 
     if (!EnsureFontAtlas(dev)) return;
 
@@ -938,10 +1191,14 @@ void NativeUIManager::OnFrameRender() {
     if (splitInGame) {
         RenderPursuitHudForViewport(dev, 0, W, H * 0.5f, uiScale);
         RenderPursuitHudForViewport(dev, 1, W, H,        uiScale);
+        if (hasTriggerCard) {
+            RenderFreeRoamTriggerPrompt(dev, W, H, uiScale);
+        }
     }
 
     RenderControlsMenuOverlay(dev, W, H, uiScale);
     RenderSplitCarSelectOverlay(dev, W, H, uiScale);
+    RenderSplitCustomizeOverlay(dev, W, H, uiScale);
     RenderTimedBannerAndNotices(dev, W, H, uiScale, splitInGame);
     RenderControllerToasts(dev, W, uiScale);
 

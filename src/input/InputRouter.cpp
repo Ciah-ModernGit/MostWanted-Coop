@@ -215,6 +215,7 @@ namespace {
     bool      g_prevUiTabSwitch        = false;
 
     int       g_activeCarSelectPlayer  = -1;
+    int       g_activeShopMenuPlayer   = 0;
 
     void* OsAllocZeroed(size_t bytes) {
         return VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -742,6 +743,8 @@ namespace {
         const auto& cfg = Core::ConfigurationManager::Get();
         const int configuredDev = (pl == 0) ? cfg.player1Device : cfg.player2Device;
         const bool allowKbFallback = (pl == 0) ? cfg.player1KeyboardFallback : cfg.player2KeyboardFallback;
+        const int flowState = Game::MemAt<int>(Addr::kGameFlowState);
+        const bool p2ShopControl = (flowState == static_cast<int>(Game::FlowState::FrontEnd)) && (g_activeShopMenuPlayer == 1);
         float* c = self->cur;
         auto maxVal = [](float a, float b) { return a > b ? a : b; };
 
@@ -806,6 +809,11 @@ namespace {
             }
         }
 
+        if (pl == 0 && p2ShopControl) {
+            c[18] = c[19] = c[20] = c[21] = c[22] = c[23] = 0.0f;
+            c[32] = c[33] = c[34] = 0.0f;
+        }
+
         Player::PlayerContext::Get(pl).Runtime().padConnected = padOnline;
         const int connInt = (configuredDev >= 0 && padOnline) ? 1 : 0;
         if (connInt != g_loggedConnState[pl]) {
@@ -839,14 +847,25 @@ namespace {
                 int ch = kActionDefs[i].channel;
                 c[ch] = maxVal(c[ch], v);
             }
-            if (pl == 0 && IsVkDown(VK_RETURN)) {
+            if (pl == 0 && !p2ShopControl && IsVkDown(VK_RETURN)) {
                 c[23] = 1.0f;
+            }
+            if (pl == 1 && p2ShopControl) {
+                auto isRowDown = [&](int row) {
+                    return IsVkDown(g_keyBind[1][row][0]) || IsVkDown(g_keyBind[1][row][1]);
+                };
+                if (isRowDown(2)) c[19] = 1.0f; // SteerLeft  -> FE Left
+                if (isRowDown(3)) c[20] = 1.0f; // SteerRight -> FE Right
+                if (isRowDown(0)) c[21] = 1.0f; // Gas        -> FE Up
+                if (isRowDown(1)) c[22] = 1.0f; // Brake      -> FE Down
+                if (isRowDown(4) || isRowDown(10)) c[32] = 1.0f; // Handbrake / EngageEvent -> FE Accept
+                if (isRowDown(7) || isRowDown(6))  c[33] = 1.0f; // ShiftDown / NOS         -> FE Back
             }
         } else if (!WindowHasFocus()) {
             g_kbSteer[pl][0] = g_kbSteer[pl][1] = 0.0f;
         }
 
-        if (pl == 0 && WindowHasFocus() && IsVkDown(VK_ESCAPE)) {
+        if (pl == 0 && !p2ShopControl && WindowHasFocus() && IsVkDown(VK_ESCAPE)) {
             c[18] = 1.0f;
         }
     }
@@ -1367,6 +1386,18 @@ namespace {
                 Game::MemAt<int>(Addr::kGameFlowState) == static_cast<int>(Game::FlowState::InGame)) {
                 mask |= 7u;
             }
+            // Allow cFEngJoyInput[1] (Player 2) across Career Customize Shop, Shopping Cart, Car Lot, & Dialogs!
+            if (uint8_t* db = Game::MemAt<uint8_t*>(Addr::kFEDatabasePtr)) {
+                if ((Game::MemField<uint32_t>(db, Game::FEDBOff::kGameMode) & Game::kGameModeCareer) != 0) {
+                    if (_strnicmp(pkgName, "Customize", 9) == 0 ||
+                        _strnicmp(pkgName, "ShoppingCart", 12) == 0 ||
+                        _strnicmp(pkgName, "CustomHUD", 9) == 0 ||
+                        _stricmp(pkgName, "Car_Select.fng") == 0 ||
+                        std::strstr(pkgName, "Dialog") != nullptr) {
+                        mask |= 7u;
+                    }
+                }
+            }
         }
         using QPSFn = void(__thiscall*)(void*, const char*, int, uint32_t, int);
         reinterpret_cast<QPSFn>(g_origQueuePackageSwitch)(fe, pkgName, arg, mask, flag);
@@ -1811,7 +1842,15 @@ int InputRouter::GetPlayerActionVk(int playerIndex, int actionRow, int slot) {
 }
 
 bool InputRouter::PollPlayerXInputNav(int playerIndex, bool& outLeft, bool& outRight, bool& outAccept, bool& outBack) {
-    outLeft = outRight = outAccept = outBack = false;
+    bool up = false, down = false;
+    return PollPlayerNavFull(playerIndex, up, down, outLeft, outRight, outAccept, outBack);
+}
+
+bool InputRouter::PollPlayerNavFull(
+    int playerIndex,
+    bool& outUp, bool& outDown, bool& outLeft, bool& outRight,
+    bool& outAccept, bool& outBack) {
+    outUp = outDown = outLeft = outRight = outAccept = outBack = false;
     if (playerIndex < 0 || playerIndex > 1) return false;
 
     const auto& cfg = Core::ConfigurationManager::Get();
@@ -1825,6 +1864,8 @@ bool InputRouter::PollPlayerXInputNav(int playerIndex, bool& outLeft, bool& outR
         if (!PollXInputSlot(padSlot, st, GetTickCount())) return false;
 
         const WORD btn = st.Gamepad.wButtons;
+        outUp     = (btn & XINPUT_GAMEPAD_DPAD_UP)    != 0 || (st.Gamepad.sThumbLY > dz);
+        outDown   = (btn & XINPUT_GAMEPAD_DPAD_DOWN)  != 0 || (st.Gamepad.sThumbLY < -dz);
         outLeft   = (btn & XINPUT_GAMEPAD_DPAD_LEFT)  != 0 || (st.Gamepad.sThumbLX < -dz);
         outRight  = (btn & XINPUT_GAMEPAD_DPAD_RIGHT) != 0 || (st.Gamepad.sThumbLX > dz);
         outAccept = (btn & XINPUT_GAMEPAD_A)          != 0;
@@ -1838,6 +1879,8 @@ bool InputRouter::PollPlayerXInputNav(int playerIndex, bool& outLeft, bool& outR
         const DIJOYSTATE2& js = slot.state;
         bool pU = false, pD = false, pL = false, pR = false;
         DecodePovDirection(js.rgdwPOV[0], pU, pD, pL, pR);
+        outUp     = pU || (NormalizeDirectInputAxis(js.lY, slot.axisMin[1], slot.axisMax[1], dz, -1) > 0.5f);
+        outDown   = pD || (NormalizeDirectInputAxis(js.lY, slot.axisMin[1], slot.axisMax[1], dz, +1) > 0.5f);
         outLeft   = pL || (NormalizeDirectInputAxis(js.lX, slot.axisMin[0], slot.axisMax[0], dz, -1) > 0.5f);
         outRight  = pR || (NormalizeDirectInputAxis(js.lX, slot.axisMin[0], slot.axisMax[0], dz, +1) > 0.5f);
         outAccept = (EvalDirectInputBinding(slot, g_padBind[playerIndex][4][0], dz) > 0.5f) ||
@@ -1847,6 +1890,38 @@ bool InputRouter::PollPlayerXInputNav(int playerIndex, bool& outLeft, bool& outR
     }
 
     return false;
+}
+
+bool InputRouter::PollPlayerTriggerConsent(int playerIndex, bool& outAgree, bool& outCancel) {
+    outAgree = outCancel = false;
+    if (playerIndex < 0 || playerIndex > 1) return false;
+    if (!WindowHasFocus()) return false;
+
+    bool dummyL = false, dummyR = false, padAgree = false, padCancel = false;
+    PollPlayerXInputNav(playerIndex, dummyL, dummyR, padAgree, padCancel);
+
+    bool kbAgree = false, kbCancel = false;
+    if (playerIndex == 0) {
+        kbAgree = IsVkDown(VK_RETURN) ||
+                  IsVkDown(g_keyBind[0][10][0]) || IsVkDown(g_keyBind[0][10][1]);
+        kbCancel = IsVkDown(VK_BACK);
+    } else {
+        kbAgree = IsVkDown(g_keyBind[1][10][0]) || IsVkDown(g_keyBind[1][10][1]) ||
+                  IsVkDown(g_keyBind[1][4][0])  || IsVkDown(g_keyBind[1][4][1]);
+        kbCancel = IsVkDown(g_keyBind[1][1][0]) || IsVkDown(g_keyBind[1][1][1]);
+    }
+
+    outAgree  = padAgree || kbAgree;
+    outCancel = padCancel || kbCancel;
+    return outAgree || outCancel;
+}
+
+void InputRouter::SetActiveShopMenuPlayer(int playerIndex) {
+    g_activeShopMenuPlayer = (playerIndex <= 0) ? 0 : 1;
+}
+
+int InputRouter::ActiveShopMenuPlayer() {
+    return g_activeShopMenuPlayer;
 }
 
 void InputRouter::SetMenuInputBlocked(bool blocked) {

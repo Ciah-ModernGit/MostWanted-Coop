@@ -1,5 +1,7 @@
 #include "garage/GarageManager.h"
 #include "garage/SplitCarSelect.h"
+#include "garage/SplitCustomizeShop.h"
+#include "garage/SplitCustomizeShop.h"
 #include "core/ConfigurationManager.h"
 #include "core/HookManager.h"
 #include "core/Logger.h"
@@ -170,7 +172,8 @@ void GarageManager::InstallLateHooks() {
         &g_origBuildSaveBuf);
 
     SplitCarSelect::InstallLateHooks();
-    Core::Logger::Info("GarageManager initialized (isolated P1/P2 stables & Split Car Select ready).");
+    SplitCustomizeShop::InstallLateHooks();
+    Core::Logger::Info("GarageManager initialized (isolated P1/P2 stables, Split Car Select & Simultaneous Customize Shop ready).");
 }
 
 void GarageManager::EnsureSyncedWithActiveProfile() {
@@ -325,9 +328,10 @@ void GarageManager::OnFrameTick() {
 
     EnsureSyncedWithActiveProfile();
     SplitCarSelect::OnFrameTick();
+    SplitCustomizeShop::OnFrameTick();
 
-    // When dual independent Split Car Select is active, [TAB] is not needed!
-    if (SplitCarSelect::IsActive()) {
+    // When dual independent Split Car Select or Split Customize Shop is active, they handle switching directly!
+    if (SplitCarSelect::IsActive() || SplitCustomizeShop::IsActive()) {
         g_prevSwitchKey = false;
         return;
     }

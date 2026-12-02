@@ -14,6 +14,7 @@ struct SplitCarSelectState {
     };
 
     bool        active             = false;
+    bool        isCarLot           = false;
     WarmupPhase warmup             = WarmupPhase::Inactive;
     int         liveSlot           = 0;        // 0 = Top (P1) mounted in Profile0, 1 = Bottom (P2) mounted in Profile0
     bool        slotSwitching      = false;    // True while waiting for newly mounted car + HUD to settle before capture
@@ -24,8 +25,9 @@ struct SplitCarSelectState {
     bool        slotReady[2]       = { false, false };
     bool        slotCaptured[2]    = { false, false };
 
-    void Reset(uint32_t p1Handle, uint32_t p2Handle) {
+    void Reset(uint32_t p1Handle, uint32_t p2Handle, bool carLotMode = false) {
         active             = true;
+        isCarLot           = carLotMode;
         warmup             = WarmupPhase::WarmupP2;
         liveSlot           = 1; // Mount P2 first so initial warmup ends with P1 live!
         slotSwitching      = true;
@@ -44,6 +46,7 @@ struct SplitCarSelectState {
 
     void Clear() {
         active         = false;
+        isCarLot       = false;
         warmup         = WarmupPhase::Inactive;
         liveSlot       = 0;
         slotSwitching  = false;
@@ -123,6 +126,8 @@ public:
 
     static bool IsActive();
     static bool IsInSubDialog();
+    static bool IsCarLotMode();
+    static int  ActiveCarLotBuyerSlot();
     static int  GetLiveRenderSlot();
     static bool ShouldCaptureLiveSlot();
     static void OnSlotCaptured(int slot);

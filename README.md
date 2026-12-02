@@ -1,4 +1,4 @@
-# NFSMW Co-op Career Split Screen (`v1.5.1`)
+# NFSMW Co-op Career Split Screen (`v1.6.0`)
 
 A native Win32 x86 C++17 ASI modification (`NFSMWCoopCareer.asi`) for **Need for Speed: Most Wanted (2005) — PC Version 1.3 (`speed.exe`)**.
 
@@ -56,30 +56,26 @@ This mod transforms the PC release of *Need for Speed: Most Wanted* (which origi
 - Automatically mounts `Global\InGameSplitScreen.bun`, configures 2-player `TrackStreamer`, dual audio listeners, and renders **independent per-player minimaps** (`SeparateMinimaps = 1`) showing live AI racers and alternating flashing red/blue police blips.
 
 ### Career Free Roam, Races & Blacklist #15 -> #1 Bosses
-- **Free Roam**: Both players spawn neatly **side-by-side** (`3.3m` apart) and drive simultaneously anywhere in Rockport without forced tethering. If players drift far apart (beyond `DistanceNoticeMeters = 450`), a subtle distance banner appears. Player 1 can hold **`[F8]`** for 1 second in Free Roam to regroup Player 2 behind them.
+- **Free Roam & Location Triggers**: Both players spawn neatly **side-by-side** (`3.3m` apart) and drive simultaneously anywhere in Rockport without forced tethering. Either player can trigger **Safe Houses, Car Lots, Customize Shops, and Race Events** using Co-op Mutual Consent (drive both cars into the marker or both agree on screen). If players drift far apart (beyond `DistanceNoticeMeters = 450`), a subtle distance banner appears. Player 1 can hold **`[F8]`** for 1 second in Free Roam to regroup Player 2 behind them.
 - **Career Events**: Circuit, Sprint, Drag, Speedtrap, Tollbooth, and Lap Knockout events line up AI / Blacklist Boss racers on the front rows while Player 1 and Player 2 start **side-by-side in the back row** of the 2-wide starting grid (`MaxAIRacers = 4`).
-- **Blacklist Boss Duels**: Preserves the genuine Blacklist Boss AI (**Sonny** #15 through **Razor** #1) so **Player 1 + Player 2 race together against the Boss** (no Boss disappearance or replacement).
+- **Blacklist Boss Duels & Multi-Race Progression**: Preserves the genuine Blacklist Boss AI (**Sonny** #15 through **Razor** #1) so **Player 1 + Player 2 race together against the Boss**. Whenever **either Player 1 or Player 2** finishes **1st**, the team wins and advances cleanly through all Boss challenge races to Rival Defeat / Pink Slip.
 - **Cooperative Team Victory**: If **either** Player 1 or Player 2 finishes **1st overall**, the team wins the event and both players earn independent Career cash rewards (`FullRewardEachPlayer = 1`).
 - **Quick Race Split-Screen**: Also adds a native **Split Screen** entry directly inside Quick Race alongside Quick Race Custom Race.
 
-### Cooperative Police Pursuits & Shared Team Bust
-- Police actively pursue **both** Player 1 and Player 2 fairly without favoring only Player 1 (`EnableCoopPursuits = 1`, unbiased proximity retargeting, dual `AIPursuit` sync, per-player `View(2)` spawn camera, and roadblock handoff).
+### Cooperative Police Pursuits, Shared Team Bust & Both-Must-Evade Rule
+- Police actively pursue **both** Player 1 and Player 2 fairly without favoring only Player 1 (`EnableCoopPursuits = 1`, unbiased proximity retargeting, dual `AIPursuit` sync, per-player `View(2)` spawn camera, and roadblock handoff), with bounded police reinforcements so escapes can always complete.
 - **Shared Heat (`SharedHeat = 1`)**: Escalating heat affects both players together.
+- **Both-Must-Evade Garage Lock**: If one player evades the police first, that player roams freely while Safe Houses / Shops stay locked until **both** players have evaded.
 - **Shared Team Bust (`SharedTeamBust = 1` default)**: If **either** Player 1 or Player 2 gets busted by Rockport PD, **both** players get busted together! Whenever your partner is close to being busted (`>= 52%`), your HUD flashes `! HELP PLAYER X - ALMOST BUSTED !` so you can ram the police off them.
 
 ---
 
-## 4. Split-Screen Car Select & Dual Garage
+## 4. Split-Screen Car Select, Car Lot & Simultaneous Customize Shop
 
-When entering **Safe House -> Select Car** in Career mode:
-- The garage automatically splits into **Top (Player 1)** and **Bottom (Player 2)** using the original EA camera & 3D garage rendering:
-  - Both players browse their own independent garages **at the same time** (no `[TAB]` switching needed in Car Select).
-  - Top/bottom HUD overlays display each player's **cash balance**, **controls hint**, and **`SELECTING` / `READY`** status.
-  - Lock in your car with **Enter / Pad A** (P1) or **Gas / Handbrake / Pad A** (P2).
-  - Once **both** players are **`READY`**, both cars save cleanly and you return to Safe House together!
-
-### Car Lot, Performance & Visual Customization Shops
-- Outside `Car_Select.fng` (inside **Car Lot** or **Customize Shop** overlays), press **`[TAB]`** at any time to switch active cash wallet and garage ownership between **Player 1** and **Player 2**.
+When entering **Safe House -> Select Car**, **Car Lot**, or **Customize Shop** in Co-op Career:
+- The screen automatically runs in **Top (Player 1)** / **Bottom (Player 2)** Split Screen simultaneously — **no `[TAB]` switching required**:
+  - **Car Select & Car Lot (`Car_Select.fng`)**: Both players browse, select, or purchase their own independent cars using their own cash wallets and lock in (`READY`) together.
+  - **Simultaneous Customize Shop (`SplitCustomizeShop`)**: Both players simultaneously tune **Performance** (7 slots + Junkman), **Parts** (5 slots), and **Visuals** (6 slots) on their own cars with live 3D garage previews and dual Exit confirmation.
 - Player 1's vanilla save is automatically protected (`Hook_BuildProfileSaveBuffer` restores P1 cleanly before every vanilla autosave) so P2's cars and cash never leak into P1's vanilla file.
 
 ---
@@ -152,7 +148,7 @@ Vehicle controls, controller backend selection (`XInput` vs `USB Direct`), and p
 
 #### Global Hotkeys
 - **`F12` / `PrintScreen`**: Capture Split-Screen screenshot to Windows Clipboard + `Documents\NFS Most Wanted\Screenshots\`.
-- **`TAB`**: Switch P1 <-> P2 in Safe House Shops / Car Lot, or cycle tabs in `Options -> Controls`.
+- **`TAB`**: Cycle player/device tabs in `Options -> Controls`.
 - **`F8`** *(hold 1s in Free Roam)*: Regroup Player 2 near Player 1.
 
 ---
@@ -221,7 +217,7 @@ Your original NFSMW profiles are never overwritten or polluted by Player 2's sta
 | `[Input]` | `SharedMenuControl` | `1` | Allow both players' inputs to navigate menus |
 | `[Input]` | `StickDeadzone` | `7849` | Analog thumbstick deadzone (`0..30000`) |
 | `[Input]` | `TriggerThreshold` | `30` | XInput trigger threshold (`0..250`) |
-| `[Input]` | `ShopSwitchPlayerKey` | `9` | Key to switch shop player (`9 = TAB`) |
+| `[Input]` | `ShopSwitchPlayerKey` | `9` | Legacy fallback shop toggle key (`9 = TAB`; Car Select/Car Lot/Customize Shop are simultaneous) |
 | `[Input]` | `ManualRegroupKey` | `119` | Hold 1s in Free Roam to regroup P2 (`119 = F8`, `0` = Off) |
 | `[CoopCareer]` | `Player2StartingCash` | `35000` | Initial P2 cash for brand-new profiles |
 | `[CoopCareer]` | `Player2DefaultCar` | `punto` | Fallback P2 model if `Player2CopyP1IfUnowned = 0` |
@@ -256,7 +252,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 build\CoopCoreTests.exe "D:\Games\NFSMW\speed.exe"
 ```
-`CoopCoreTests.exe` executes **644 automated unit checks + binary signature audits** against `speed.exe` v1.3 (`VersionGuard`, hook chaining, config & save round-trips, Split Car Select state machine, `SanitizeCareerRecords`, Stage 8 XInput/DirectInput/zero-collision logic, Stage 9 side-by-side Free Roam + 2-wide grid layout, and `0x0073B010` car skin compositor swatch bounds guard).
+`CoopCoreTests.exe` executes **743 automated unit checks + binary signature audits** against `speed.exe` v1.3 (`VersionGuard`, hook chaining, config & save round-trips, Split Car Select & Simultaneous Customize Shop state machines, Free Roam trigger consent, Blacklist Boss multi-race Team Victory progression, `SanitizeCareerRecords`, Stage 8 XInput/DirectInput/zero-collision logic, Stage 9 side-by-side Free Roam + 2-wide grid layout, and `0x0073B010` car skin compositor swatch bounds guard).
 
 ---
 
@@ -265,8 +261,7 @@ build\CoopCoreTests.exe "D:\Games\NFSMW\speed.exe"
 ### Known Issues & Engine Constraints
 1. **32-Bit 2 GB Virtual Address Space (`LARGE_ADDRESS_AWARE = False`)**: Stock `speed.exe` v1.3 has a 2 GB virtual memory limit. If using heavy HD texture mods alongside 2-player rendering, keep `CarMemoryPoolKB = 82768` (or `65536`) or apply a 4GB/LAA patch to `speed.exe`.
 2. **Prologue Story Sequence (Blacklist Bin 16 Intro)**: By design, the Razor M3 GTR sabotage prologue and Mia's initial Car Lot tutorial remain in 1-player mode so scripted NIS/FMV story triggers run natively. Co-op Split Screen activates automatically once your Career profile owns its first car.
-3. **Car Lot / Customize Shop `[TAB]` Toggle**: `Car_Select.fng` runs simultaneously in full top/bottom Split Screen (`SplitCarSelect`), while Car Lot purchases and Visual/Performance Customization use `[TAB]` to toggle active garage/cash between Player 1 and Player 2 inside NFSMW's single shared shop menu.
-4. **Motion Blur Disabled During Active Split Screen**: Full-screen motion blur (`0x009017DC`) blends consecutive frames across Player 1 and Player 2 passes, so `SplitScreenRenderer` temporarily disables motion blur during 2P gameplay and restores it when returning to menus/1P.
+3. **Motion Blur Disabled During Active Split Screen**: Full-screen motion blur (`0x009017DC`) blends consecutive frames across Player 1 and Player 2 passes, so `SplitScreenRenderer` temporarily disables motion blur during 2P gameplay and restores it when returning to menus/1P.
 
 See [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) and [`docs/ENGINE_COMPATIBILITY.md`](docs/ENGINE_COMPATIBILITY.md) for deep technical details.
 

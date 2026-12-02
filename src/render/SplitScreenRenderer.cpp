@@ -6,6 +6,7 @@
 #include "game/GameAddresses.h"
 #include "game/GameTypes.h"
 #include "garage/SplitCarSelect.h"
+#include "garage/SplitCustomizeShop.h"
 #include "input/InputRouter.h"
 #include "player/PlayerContext.h"
 #include "render/CameraManager.h"
@@ -825,7 +826,10 @@ namespace {
         float* plat, void*, void* view, uint32_t a, uint32_t farZBits, uint32_t b, uint32_t c) {
         using Fn = void(__thiscall*)(float*, void*, uint32_t, uint32_t, uint32_t, uint32_t);
         reinterpret_cast<Fn>(g_origViewCalcMatrices)(plat, view, a, farZBits, b, c);
-        if (Garage::SplitCarSelect::IsActive() && !Garage::SplitCarSelect::IsInSubDialog()) {
+        const bool splitGarageActive =
+            (Garage::SplitCarSelect::IsActive() && !Garage::SplitCarSelect::IsInSubDialog()) ||
+            (Garage::SplitCustomizeShop::IsActive() && !Garage::SplitCustomizeShop::IsInSubDialog());
+        if (splitGarageActive) {
             const uintptr_t viewAddr = reinterpret_cast<uintptr_t>(view);
             if (viewAddr == Addr::kEViewsBase || viewAddr == Addr::kEViewsBase + 0x70u) {
                 CameraManager::ApplyHorizontalSplitToPlatMatrices(plat, 0.55f);
@@ -1279,7 +1283,11 @@ namespace {
         g_currentPass = 0;
         Core::CrashDiagnostics::SetRenderContext(0, g_frameCounter, g_splitWasActive);
 
-        if (Garage::SplitCarSelect::IsActive() && !Garage::SplitCarSelect::IsInSubDialog()) {
+        const bool carSelectSplit = Garage::SplitCarSelect::IsActive() && !Garage::SplitCarSelect::IsInSubDialog();
+        const bool customizeSplit = !carSelectSplit &&
+                                    Garage::SplitCustomizeShop::IsActive() &&
+                                    !Garage::SplitCustomizeShop::IsInSubDialog();
+        if (carSelectSplit) {
             g_carSelectFeSplit = true;
             reinterpret_cast<void(__thiscall*)(void*)>(g_origFERender)(feMgr);
             g_carSelectFeSplit = false;
@@ -1290,10 +1298,20 @@ namespace {
                     Garage::SplitCarSelect::OnSlotCaptured(liveSlot);
                 }
             }
-
             ComposeGarageSplitScreen(
                 Garage::SplitCarSelect::IsSlotCaptured(0),
                 Garage::SplitCarSelect::IsSlotCaptured(1));
+        } else if (customizeSplit) {
+            // Skip vanilla single-player CustomizeMain 2D menus; backbuffer holds pure 3D car preview!
+            if (Garage::SplitCustomizeShop::ShouldCaptureLiveSlot()) {
+                const int liveSlot = Garage::SplitCustomizeShop::GetLiveRenderSlot();
+                if (CaptureViewportPass(liveSlot)) {
+                    Garage::SplitCustomizeShop::OnSlotCaptured(liveSlot);
+                }
+            }
+            ComposeGarageSplitScreen(
+                Garage::SplitCustomizeShop::IsSlotCaptured(0),
+                Garage::SplitCustomizeShop::IsSlotCaptured(1));
         } else if (IsDualMinimapReady()) {
             RenderFrontEndWithDualMinimaps(feMgr);
         } else {

@@ -33,13 +33,13 @@ namespace {
     constexpr int kPursuitOffCoolNeed   = 0x104; // float
     constexpr int kPursuitOffStatus     = 0x218; // int (0=chase, 1=backup, 2=cooldown, 3=busted, 4=evaded)
 
-    PursuitPlayerHudState g_hudState[2]{};
+    PursuitPlayerHudState   g_hudState[2]{};
+    CoopPursuitEpisodeState g_episodeState{};
     int      g_spawnForPlayer      = -1;
     int      g_teamBustCulprit     = -1;
     DWORD    g_teamBustBannerUntil = 0;
     DWORD    g_lastSyncTickMs      = 0;
     DWORD    g_lastRetargetMs      = 0;
-    DWORD    g_lastReinforceMs[2]  = {};
     uint8_t* g_speechGuardStub     = nullptr;
 
     uintptr_t g_origUpdateRoadBlocks    = 0x00439EE0;
@@ -48,6 +48,10 @@ namespace {
     uintptr_t g_origSpawnBehind         = 0x00426850;
     uintptr_t g_origUpdateSupport       = 0x0043E770;
     void*     g_origGetBasePos          = nullptr;
+    void*     g_origCoolDown1           = nullptr;
+    void*     g_origCoolDown2           = nullptr;
+    void*     g_origCoolDown3           = nullptr;
+    void*     g_origRecordPursuitResult = nullptr;
 
     int PlayerIndexFromSimable(void* sim) {
         if (!sim) return -1;
@@ -157,6 +161,84 @@ namespace {
         void** vt = *reinterpret_cast<void***>(perp);
         if (vt && vt[2]) {
             reinterpret_cast<void(__thiscall*)(void*, float)>(vt[2])(perp, heat);
+        }
+    }
+
+    void CoolDownP2CareerCarsSafely(uintptr_t perRecFn) {
+        auto& stable = Player::PlayerContext::Get(1).CarStable();
+        for (int i = 0; i < 200; ++i) {
+            const auto* rec = stable.CarRecordAt(i);
+            if (!rec || rec->careerHandle >= 25) continue;
+            auto* cRec = stable.CareerRecordAt(rec->careerHandle);
+            if (cRec && cRec->raw[0] != 0xFFu && perRecFn != 0) {
+                reinterpret_cast<void(__thiscall*)(void*)>(perRecFn)(cRec);
+            }
+        }
+    }
+
+    void __cdecl Hook_CoolDownAllCars1(int playerIdx) {
+        if (playerIdx < 0 || playerIdx >= 2) return;
+        uint8_t* db = Game::MemAt<uint8_t*>(Addr::kFEDatabasePtr);
+        void* prof  = db ? Game::MemField<void*>(db, Game::FEDBOff::kUserProfile0 + playerIdx * 4) : nullptr;
+        if (prof) {
+            reinterpret_cast<void(__cdecl*)(int)>(g_origCoolDown1)(playerIdx);
+        } else if (playerIdx == 1) {
+            CoolDownP2CareerCarsSafely(Addr::kFnCareerRecCoolDown1);
+        }
+    }
+
+    void __cdecl Hook_CoolDownAllCars2(int playerIdx) {
+        if (playerIdx < 0 || playerIdx >= 2) return;
+        uint8_t* db = Game::MemAt<uint8_t*>(Addr::kFEDatabasePtr);
+        void* prof  = db ? Game::MemField<void*>(db, Game::FEDBOff::kUserProfile0 + playerIdx * 4) : nullptr;
+        if (prof) {
+            reinterpret_cast<void(__cdecl*)(int)>(g_origCoolDown2)(playerIdx);
+        } else if (playerIdx == 1) {
+            CoolDownP2CareerCarsSafely(0);
+        }
+    }
+
+    void __cdecl Hook_CoolDownAllCars3(int playerIdx) {
+        if (playerIdx < 0 || playerIdx >= 2) return;
+        uint8_t* db = Game::MemAt<uint8_t*>(Addr::kFEDatabasePtr);
+        void* prof  = db ? Game::MemField<void*>(db, Game::FEDBOff::kUserProfile0 + playerIdx * 4) : nullptr;
+        if (prof) {
+            reinterpret_cast<void(__cdecl*)(int)>(g_origCoolDown3)(playerIdx);
+        } else if (playerIdx == 1) {
+            CoolDownP2CareerCarsSafely(Addr::kFnCareerRecCoolDown3);
+        }
+    }
+
+    void __fastcall Hook_RecordPursuitResult(void* copMgr, void*, void* pursuit) {
+        const int pIdx = PursuitTargetPlayer(static_cast<uint8_t*>(pursuit));
+        uint8_t* db    = Game::MemAt<uint8_t*>(Addr::kFEDatabasePtr);
+        const int status = pursuit ? Game::MemField<int>(pursuit, kPursuitOffStatus) : -1;
+        const bool busted = pursuit && (Game::MemField<uint8_t>(pursuit, kPursuitOffPerpBusted) != 0 || status == 3);
+
+        if (pIdx == 1) {
+            void* prof1 = db ? Game::MemField<void*>(db, Game::FEDBOff::kUserProfile1) : nullptr;
+            if (!prof1) {
+                if (!busted) {
+                    ++Player::PlayerContext::Get(1).Stats().pursuitsEvaded;
+                    Core::Logger::Info("PursuitCoordinator: Player 2 evaded pursuit cleanly (safely bypassed NULL UserProfile[1]).");
+                    if (g_hudState[0].inPursuit) {
+                        UI::NativeUIManager::ShowBannerNotice("PLAYER 2 EVADED! FREE ROAM - WAIT FOR PLAYER 1", 3500);
+                    } else {
+                        UI::NativeUIManager::ShowBannerNotice("BOTH PLAYERS EVADED! GARAGES UNLOCKED", 3000);
+                    }
+                }
+                return;
+            }
+        }
+
+        reinterpret_cast<void(__thiscall*)(void*, void*)>(g_origRecordPursuitResult)(copMgr, pursuit);
+
+        if (pIdx == 0 && Game::MemAt<int>(Addr::kSimUserMode) == 1 && !busted) {
+            if (g_hudState[1].inPursuit) {
+                UI::NativeUIManager::ShowBannerNotice("PLAYER 1 EVADED! FREE ROAM - WAIT FOR PLAYER 2", 3500);
+            } else {
+                UI::NativeUIManager::ShowBannerNotice("BOTH PLAYERS EVADED! GARAGES UNLOCKED", 3000);
+            }
         }
     }
 
@@ -429,8 +511,62 @@ bool PursuitCoordinator::EvaluateSharedTeamBust(bool p1Busted, bool p2Busted, bo
     return p1Busted && p2Busted;
 }
 
+int PursuitCoordinator::EvaluatePartnerPursuitSync(
+    CoopPursuitEpisodeState& state,
+    bool inPursuit0, bool activeChase0, int cops0,
+    bool inPursuit1, bool activeChase1, int cops1,
+    uint32_t nowMs) {
+    if (!inPursuit0 && !inPursuit1) {
+        if (state.episodeActive) {
+            if (state.bothClearSinceMs == 0) {
+                state.bothClearSinceMs = nowMs == 0 ? 1u : nowMs;
+            } else if (nowMs - state.bothClearSinceMs >= 2500u) {
+                state = CoopPursuitEpisodeState{};
+            }
+        }
+        state.prevInPursuit[0] = false;
+        state.prevInPursuit[1] = false;
+        return -1;
+    }
+
+    state.episodeActive    = true;
+    state.bothClearSinceMs = 0;
+
+    if (state.prevInPursuit[0] && !inPursuit0) {
+        state.playerEvaded[0] = true;
+    }
+    if (state.prevInPursuit[1] && !inPursuit1) {
+        state.playerEvaded[1] = true;
+    }
+    if (inPursuit0 && inPursuit1) {
+        state.partnerSynced = true;
+    }
+
+    state.prevInPursuit[0] = inPursuit0;
+    state.prevInPursuit[1] = inPursuit1;
+
+    if (!state.partnerSynced) {
+        if (inPursuit0 && activeChase0 && cops0 > 0 && !inPursuit1 && !state.playerEvaded[1]) {
+            state.partnerSynced    = true;
+            state.prevInPursuit[1] = true;
+            return 1;
+        }
+        if (inPursuit1 && activeChase1 && cops1 > 0 && !inPursuit0 && !state.playerEvaded[0]) {
+            state.partnerSynced    = true;
+            state.prevInPursuit[0] = true;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 void PursuitCoordinator::InstallLateHooks() {
     InstallSpeechFlushNullGuard();
+
+    Core::HookManager::CreateDetour("Pursuit::CoolDownCars1",       Addr::kFnCoolDownAllCars1,    reinterpret_cast<void*>(&Hook_CoolDownAllCars1),    &g_origCoolDown1);
+    Core::HookManager::CreateDetour("Pursuit::CoolDownCars2",       Addr::kFnCoolDownAllCars2,    reinterpret_cast<void*>(&Hook_CoolDownAllCars2),    &g_origCoolDown2);
+    Core::HookManager::CreateDetour("Pursuit::CoolDownCars3",       Addr::kFnCoolDownAllCars3,    reinterpret_cast<void*>(&Hook_CoolDownAllCars3),    &g_origCoolDown3);
+    Core::HookManager::CreateDetour("AICopManager::RecordPursuit",  Addr::kFnRecordPursuitResult, reinterpret_cast<void*>(&Hook_RecordPursuitResult), &g_origRecordPursuitResult);
 
     if (Core::ConfigurationManager::Get().enableCoopPursuits) {
         // Enable cop car engine/siren audio (0x004E643C: 74 08 -> 90 90) & SoundAI (0x007207E7: 74 4C -> 90 90)
@@ -475,6 +611,7 @@ void PursuitCoordinator::InstallLateHooks() {
 void PursuitCoordinator::OnRaceOrSessionReset() {
     g_hudState[0]          = PursuitPlayerHudState{};
     g_hudState[1]          = PursuitPlayerHudState{};
+    g_episodeState         = CoopPursuitEpisodeState{};
     g_teamBustCulprit      = -1;
     g_teamBustBannerUntil  = 0;
 }
@@ -484,8 +621,9 @@ void PursuitCoordinator::OnFrameTick() {
     if (!cfg.enabled || !cfg.enableCoopPursuits ||
         Game::MemAt<int>(Addr::kSimUserMode) != 1 ||
         Game::MemAt<int>(Addr::kGameFlowState) != static_cast<int>(Game::FlowState::InGame)) {
-        g_hudState[0] = PursuitPlayerHudState{};
-        g_hudState[1] = PursuitPlayerHudState{};
+        g_hudState[0]  = PursuitPlayerHudState{};
+        g_hudState[1]  = PursuitPlayerHudState{};
+        g_episodeState = CoopPursuitEpisodeState{};
         return;
     }
 
@@ -569,15 +707,20 @@ void PursuitCoordinator::OnFrameTick() {
         g_teamBustCulprit = -1;
     }
 
-    // 3. Every 300ms: Ensure BOTH players share active pursuits & heat in Free Roam and Races!
+    // 3. Every 300ms: Sync partner once when a fresh pursuit starts, without re-triggering escaped players
+    //    and without forcing artificial reinforcements past NFSMW's native Heat-level caps & Cooldown rules.
+    const int st0 = pur[0] ? Game::MemField<int>(pur[0], kPursuitOffStatus) : -1;
+    const int st1 = pur[1] ? Game::MemField<int>(pur[1], kPursuitOffStatus) : -1;
+    const bool activeChase0 = (pur[0] != nullptr) && (st0 == 0 || st0 == 1);
+    const bool activeChase1 = (pur[1] != nullptr) && (st1 == 0 || st1 == 1);
+
     if (now - g_lastSyncTickMs >= 300) {
         g_lastSyncTickMs = now;
 
-        // Raise AICopManager active cop cap from 8 to 16 when both players are chased so both get plenty of cops!
+        // Keep AICopManager active cop cap at vanilla 8 so pursuits obey native Heat limits and remain escapable
         int& maxCopLimit = Game::MemField<int>(copMgr, 0x98 - 0x54);
-        int desiredCap = (pur[0] || pur[1]) ? 16 : 8;
-        if (maxCopLimit == 8 || maxCopLimit == 16) {
-            maxCopLimit = desiredCap;
+        if (maxCopLimit == 16) {
+            maxCopLimit = 8;
         }
 
         float h0 = ReadVehicleHeat(veh[0]);
@@ -586,39 +729,27 @@ void PursuitCoordinator::OnFrameTick() {
         int intHeat = static_cast<int>(maxHeat);
         if (intHeat < 1) intHeat = 1;
 
-        // If one player triggered a pursuit, pull the partner into a pursuit at the shared heat level too!
-        if (pur[0] && !pur[1] && veh[1]) {
+        const int syncTarget = EvaluatePartnerPursuitSync(
+            g_episodeState,
+            pur[0] != nullptr, activeChase0, g_hudState[0].copsChasing,
+            pur[1] != nullptr, activeChase1, g_hudState[1].copsChasing,
+            now);
+        if (syncTarget == 1 && veh[1]) {
             StartPursuitOnPlayer(1, intHeat);
             pur[1] = FindPursuitForPlayer(copMgr, 1);
-        } else if (pur[1] && !pur[0] && veh[0]) {
+        } else if (syncTarget == 0 && veh[0]) {
             StartPursuitOnPlayer(0, intHeat);
             pur[0] = FindPursuitForPlayer(copMgr, 0);
         }
 
-        if (cfg.sharedHeat && pur[0] && pur[1]) {
+        if (cfg.sharedHeat && activeChase0 && activeChase1) {
             if (h0 + 0.05f < maxHeat) SetVehicleHeat(veh[0], maxHeat);
             if (h1 + 0.05f < maxHeat) SetVehicleHeat(veh[1], maxHeat);
         }
-
-        // Spawn reinforcements for whichever player has fewer than 2 close cops so neither player is ignored!
-        for (int i = 0; i < 2; ++i) {
-            if (!pur[i] || now < g_lastReinforceMs[i]) continue;
-            void** pvt = *reinterpret_cast<void***>(pur[i]);
-            int closeCops = (pvt && pvt[0x14 / 4]) ? reinterpret_cast<int(__thiscall*)(void*)>(pvt[0x14 / 4])(pur[i]) : 0;
-            int activeCops = Game::MemField<int>(copMgr, 0x94 - 0x54);
-            if (closeCops < 2 && activeCops < maxCopLimit) {
-                g_spawnForPlayer = i;
-                bool spawned = reinterpret_cast<bool(__thiscall*)(void*, void*)>(0x0042EA90)(copMgr - 0x54, pur[i]);
-                g_spawnForPlayer = -1;
-                g_lastReinforceMs[i] = now + (spawned ? 3500u : 2000u);
-            } else {
-                g_lastReinforceMs[i] = now + 1500u;
-            }
-        }
     }
 
-    // 4. Every 450ms: Dynamically retarget chasing cops toward whichever player is closer!
-    if ((pur[0] || pur[1]) && now - g_lastRetargetMs >= 450) {
+    // 4. Every 450ms: Fairly retarget chasing cops ONLY while BOTH players are in active chase (never disrupt Cooldown!)
+    if (pur[0] && pur[1] && activeChase0 && activeChase1 && now - g_lastRetargetMs >= 450) {
         g_lastRetargetMs = now;
         RetargetNearbyCopsFairly(copMgr, pur[0], pur[1]);
     }
