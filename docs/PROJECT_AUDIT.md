@@ -1,4 +1,4 @@
-> **HISTORICAL BASELINE:** This audit describes the workspace before the current C++ implementation was added. Its statements that no co-op source existed are historical, not a description of the ZIP's current contents. See `PROJECT_STATUS.md` for the present source tree.
+> **HISTORICAL BASELINE:** This audit describes the workspace on `2026-11-28` (Stage 0) before the current C++ implementation was added. Its statements that no co-op source existed are historical, not a description of the current repository. See [`FEATURE_MATRIX.md`](FEATURE_MATRIX.md) and [`../CHANGELOG.md`](../CHANGELOG.md) for the `v1.6.0` source state.
 
 # PROJECT AUDIT — NFSMW Co-op Career Split Screen
 

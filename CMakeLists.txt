@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(NFSMWCoopCareer VERSION 1.2.0 LANGUAGES C CXX)
+project(NFSMWCoopCareer VERSION 1.6.0 LANGUAGES C CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "NFSMWCoopCareer targets Win32 x86 (PE32) only.")

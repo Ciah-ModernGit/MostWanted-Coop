@@ -21,8 +21,9 @@
 - **Fixed Player 2 Pursuit Evade Crashes (`0x0059019E` & `0x004112DE`) (`PursuitCoordinator`)**:
   - Detoured `CoolDownAllCars1/2/3` (`0x00590160`, `0x005901E0`, `0x00590260`) and `AICopManager::RecordPursuitResult` (`0x00411240`) to safely bypass `NULL` `FEDatabase->UserProfile[1]` when Player 2 evades a pursuit in Co-op Career.
 
-### Tests
-- Verified **743 passed, 0 failed, 0 skipped** in `CoopCoreTests.exe` (including Stage 10 Free Roam Consent / Split Customize Shop, Stage 11 Blacklist Boss multi-race progression & Team Victory tests, and complete `speed.exe` v1.3 binary audits).
+### Tests & Documentation
+- **Previously Reported Automated Tests (`2026-12-02`):** **743 passed, 0 failed, 0 skipped** in `CoopCoreTests.exe` against `speed.exe` v1.3 (including Stage 10 Free Roam Consent / Split Customize Shop, Stage 11 Blacklist Boss multi-race progression & Team Victory tests, and static PE binary signature audits). Interactive desktop playtesting covered targeted scenarios; automated GPU/controller/full-campaign matrices remain pending (see [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)).
+- **Documentation Consistency Revision (`2026-12-02`):** Synchronized `README.md`, `docs/*`, `CMakeLists.txt` (`1.6.0`), and `Install-NFSMWCoopCareer.ps1` (`v1.6.0`), added [`docs/RELEASE_v1.6.0.md`](docs/RELEASE_v1.6.0.md), repaired broken doc references, and aligned Controls/Save/Install/Uninstall documentation with the live v1.6.0 codebase.
 
 ## [1.5.1] — Native EA Controls UI Polish & Car Skin Compositor Crash Fix
 

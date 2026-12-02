@@ -1,7 +1,7 @@
-# ENGINE COMPATIBILITY — `speed.exe` v1.3 Technical Reference
+# ENGINE COMPATIBILITY — `speed.exe` v1.3 Technical Reference (`v1.6.0`)
 
-**Date:** 2026-11-28  
-**Verified Binary:** `d:/Games/NFSMW/speed.exe`
+- **Original Reverse-Engineering Date:** `2026-11-28` *(updated for `v1.6.0` on `2026-12-02`)*
+**Verified Binary:** `speed.exe` (NFSMW 2005 PC English v1.3)
 
 ---
 
@@ -30,7 +30,7 @@ Before installing any patch or hook, `VersionGuard` verifies:
 3. `StateBeginGameFlowLoadTrack @ 0x00662A5D` bytes `A1 90 CF 91 00 F6 80 2C 01 00 00 04`.
 4. `CarLoaderPoolSizes[0] @ 0x008F7EF0 == 50000` (or already expanded by a known mod).
 
-If any check fails, the worker logs a diagnostic to `scripts\NFSMWCoopCareer.log` when logging is available and aborts hook installation without patching the unsupported executable. `DllMain` has already returned after queueing the worker; the version check is not performed under the loader lock.
+If any check fails, `ModBootstrap` logs a diagnostic to `scripts\NFSMWCoopCareer.log` and aborts hook installation without patching the unsupported executable. `ModBootstrap::OnProcessAttach` initializes deterministically on the main thread (since `v1.1.0`) and defers `LoadLibraryA("xinput...")` and late hooks until `IOModule::Initialize` (`0x006660DD`) completes.
 
 ---
 
@@ -80,7 +80,7 @@ Static scan of `.text` (`0x00401000..0x00890000`) confirmed **45 direct `E8` cal
 | 26 | `0x005E8C30` | `GRaceStatus::AddRacer` | Sets names `"PLAYER 1"` / `"PLAYER 2"` (`0x7B070984/5`) | Keep `1`, then write profile aliases (`P1` / `P2`) into `GRacerInfo + 0x08` |
 | 27 | `0x005FF317` | `GManager` / Free Roam & Career trigger tick | **Skips Career world triggers when `!= 0`!** | **Return `0` in Career Co-op** so Free Roam race/shop triggers & GPS work! |
 | 28 | `0x00605630` | `GRaceStatus::IsSplitScreen` helper | Returns `1` | Contextual: `0` for Career progression queries |
-| 29 | `0x006058B0` | `GRaceStatus::CalculateRanking` / Career stats | **Skips Career ranking/pursuit updates when `== 1`!** | **Return `0` in Career Co-op** |
+| 29 | `0x006058B0` | `GRaceStatus::CalculateRanking` / Career stats | **Skips Career ranking/pursuit updates when `== 1`!** | **Detoured (`RaceCoordinator::Hook_CalculateRanking`, `v1.6.0`)** + paired with `ShowPostRace` (`0x0060AC20`), `ResetBossProgress` (`0x00603220`), and `PostRaceResults::Notify` (`0x008A170C`) for Co-op Team Victory Boss progression! |
 | 30 | `0x0060AD7B` | `ShowPostRace` | **Skips `InGamePhotoMaster.fng` & Career post-race flow!** | **Return `0` in Career Co-op** so Boss markers, Milestone rewards & Career payouts run! |
 | 31–33 | `0x00611609`, `0x00611A79`, `0x00611CC4` | `NotifyRaceFinished` / Race end state | Ends race immediately when 1st human finishes in 1P, or forces QR split finish | **Hook `NotifyRaceFinished`**: wait for P2 (or spectate/timeout) and evaluate Cooperative Team Win! |
 | 34 | `0x006120D6` | Career post-race / pursuit handoff | **Skips Career local-player handoff when `== 1`!** | **Return `0` in Career Co-op** |
@@ -115,6 +115,6 @@ Static scan of `.text` (`0x00401000..0x00890000`) confirmed **45 direct `E8` cal
 - **`ExperimentalSplitScreenFix`:** Currently `0` in the user's `NFSMWExtraOptionsSettings.ini`. If a user enables it (`1`), our `VersionGuard` / `HookManager` detects modified bytes, logs a warning recommending `ExperimentalSplitScreenFix = 0`, and chains safely.
 - **`ForceBlackEdition = 1` / `UnlockAllThings = 1` / `ShowMoreCarCategories = 1`:** Fully compatible with our `GarageManager` and `CareerManager`.
 
-### 4.2 ThirteenAG `NFSMW.WidescreenFix.asi` (Optional Common Mod)
+### 4.2 ThirteenAG `NFSMW.WidescreenFix.asi` *(Designed Compatible — Not Systematically Verified)*
 - WidescreenFix hooks FOV/aspect inside `eViewPlatInterface::CalcMatrices @ 0x006CF400` and adjusts HUD 4:3 scaling.
-- Because `CameraManager` calls `eView_CalcMatrices` **first** and multiplies the resulting projection matrix (`m + 16`, `m + 48`) afterward, it automatically preserves WidescreenFix's horizontal aspect correction across 16:9 (`1600x900`, `1920x1080`), 16:10, and 21:9 resolutions!
+- `CameraManager` calls `eView_CalcMatrices` first and applies half-height split-screen scaling afterward so horizontal aspect correction is preserved across standard (`16:9`, `16:10`, ultrawide) resolutions; full matrix verification across external WidescreenFix builds remains pending.

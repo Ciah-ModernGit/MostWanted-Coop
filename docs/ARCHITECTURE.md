@@ -1,74 +1,71 @@
-# Architecture and implementation boundary
+# Architecture and Implementation Boundary — NFSMW Co-op Career (`v1.6.0`)
 
-**Revision:** 1.0.5 — 2026-11-29  
-**Target:** Need for Speed: Most Wanted (2005), PC `speed.exe` v1.3, Win32 x86  
-**Build:** C++17 ASI plugin for Windows
+- **Revision:** `1.6.0 — 2026-12-02`
+- **Target:** *Need for Speed: Most Wanted (2005)*, PC `speed.exe` v1.3, Win32 x86
+**Build:** C++17 ASI plugin (`NFSMWCoopCareer.asi`) for Windows
 
-> This file documents the architecture that is actually represented in the current source tree. The desired full co-op Career design is a roadmap, not an implemented or runtime-verified feature. Use `PROJECT_STATUS.md` and `TEST_REPORT.md` for the evidence boundary.
+> This document describes the architecture implemented in the `v1.6.0` source tree. For per-feature verification status and evidence boundaries, see [`FEATURE_MATRIX.md`](FEATURE_MATRIX.md), [`IMPLEMENTATION_ROADMAP.md`](IMPLEMENTATION_ROADMAP.md), and [`TEST_REPORT.md`](TEST_REPORT.md).
 
-## 1. Runtime startup
+---
+
+## 1. Runtime Startup (Deterministic Synchronous Main-Thread Boot)
 
 ```mermaid
 flowchart TD
-    A[ASI loader attaches plugin] --> B[DllMain: disable thread callbacks]
-    B --> C[Queue worker thread and return]
-    C --> D[Pin module for process lifetime]
-    D --> E[Resolve game and scripts paths]
-    E --> F[Load INI and initialize log]
-    F --> G[Verify supported speed.exe layout and signatures]
-    G -->|unsupported| H[Abort without patching]
-    G -->|supported| I[Initialize diagnostics and hook manager]
-    I --> J[Install early input/render hooks]
-    J --> K[Hook IOModule initialization]
-    K --> L[Install late input, render, Career and vehicle hooks]
-    J --> M[Worker fallback checks for an already initialized IOModule]
-    M --> L
+    A[Ultimate ASI Loader attaches NFSMWCoopCareer.asi] --> B[DllMain calls ModBootstrap::OnProcessAttach]
+    B --> C[DisableThreadLibraryCalls + Pin module + Process Singleton Mutex]
+    C --> D[Resolve game root & scripts dir; load NFSMWCoopCareer.ini]
+    D --> E{VersionGuard::VerifyCurrentProcess}
+    E -->|Unsupported EXE| F[Log reason & abort without patching]
+    E -->|PC v1.3 Verified| G[Install CrashDiagnostics VEH + HookManager]
+    G --> H[Load Controls INI + Resize CarLoaderPoolSizes & optional BorderlessWindowed]
+    H --> I[Install early InputRouter & SplitScreenRenderer hooks + Hook IOModule::Initialize]
+    I --> J[Main Thread: IOModule::Initialize completes -> InstallLateSubsystems]
+    J --> K[Deferred XInput load + Late hooks for Input, Render, Garage, Career, Vehicle, Race, Pursuit, NativeUI]
+    K --> L[Register PostHud frame callbacks on SplitScreenRenderer]
 ```
 
-The worker-thread path keeps configuration I/O, XInput DLL loading, diagnostics, and hook installation out of `DllMain` while the Windows loader lock is held. The plugin pins its module for the process lifetime after worker startup; it is intentionally not hot-unloadable. Late subsystem installation has an interlocked duplicate guard.
+To avoid race conditions against `speed.exe`'s single-threaded heap (`bMalloc` / `GameNew`) and loader-lock stalls (fixed in `v1.1.0`), `ModBootstrap::OnProcessAttach` runs **synchronously on the main game thread** with no `CreateThread` background worker:
+- Heavy `LoadLibraryA("xinput...")` and `VirtualAlloc`-backed `VirtualInputDevice` / `FEJoyInput` setup are deferred until `Hook_IOModuleInitialize` runs on the main thread inside `WinMain`.
+- An interlocked duplicate guard (`s_lateInstalled`) prevents double installation even if an injector attaches late, and a `Local\NFSMWCoopCareer_<PID>` mutex keeps duplicate `.asi` files inert.
 
-## 2. Source modules
+---
 
-| Directory | Existing implementation | Boundary |
+## 2. Source Modules
+
+| Directory | Implemented Components in `v1.6.0` | Architectural Role |
 |---|---|---|
-| `src/core/` | Bootstrap, configuration, logger, version guard, hook manager, crash diagnostics | Static source reviewed; Windows runtime not tested |
-| `src/game/` | Fixed address map and game structure declarations | Must match the exact supported executable; not portable to other versions |
-| `src/input/` | XInput polling, keyboard fallback, virtual input-device registration, input hooks | Source exists; device behavior needs in-game validation |
-| `src/player/` | Two in-memory player contexts and runtime state | Not a complete pair of independently persisted Career profiles |
-| `src/render/` | Camera helpers, two-pass split-screen renderer, D3D9 hooks | Source exists; render correctness/reset behavior not runtime-verified |
-| `src/world/` | Career user-mode mediation, streaming helpers, early P2 vehicle creation path | Prototype; not a complete co-op gameplay lifecycle |
-| `src/save/` | Versioned standalone save container, CRC, backup/restore logic | Not connected to Career load/save events |
-| `tests/` | Host-side tests for helper logic, hook mechanics, save backend and static executable addresses | Not executed in this Linux review environment |
+| `src/dllmain.cpp` | `DllMain` entry point | Forwards `DLL_PROCESS_ATTACH` / `DLL_PROCESS_DETACH` to `ModBootstrap`. |
+| `src/core/` | `ModBootstrap`, `VersionGuard`, `HookManager`, `ConfigurationManager`, `CrashDiagnostics`, `Logger` | Boot orchestration, PE/byte signature checking, MinHook + `E8` call chaining + `WriteMemory` rollback, INI config, VEH crash logger, timestamped log. |
+| `src/game/` | `GameAddresses.h`, `GameTypes.h` | Verified fixed virtual addresses and binary struct layouts (`FEPlayerCarDBBlob`, `FECustomizationRecord`, `GRaceStatus`, `eView`, etc.) for English PC v1.3 `speed.exe`. |
+| `src/player/` | `PlayerContext` | Isolated runtime contexts for Player 1 and Player 2 (alias, cash, `FEPlayerCarDB`, active car handle/key, controller/keyboard slot, stats). |
+| `src/input/` | `InputRouter` | XInput (`0..3`) + USB DirectInput8 (`10..13`) + dual isolated keyboard sets (`NFSMWCoopCareer_Controls.ini`), auto-swap zero-collision slot assignment, hot-plug detection, and `Options -> Controls` (`UIOptionsPCController`) integration. |
+| `src/render/` | `SplitScreenRenderer`, `CameraManager` | D3D9 2-pass top/bottom viewport split (`eView[1]` / `eView[2]`), `FrameMalloc` (`2 x 4 MB`), `IDirect3DDevice9::Reset` safety, dual per-player minimaps, DWM `BorderlessWindowed`, `F12`/`PrintScreen` `.bmp` + clipboard capture, `0x0073B010` skin compositor swatch bounds guard (`v1.5.1`). |
+| `src/world/` | `CareerManager`, `VehicleManager` | `CareerAwareGetUserMode` mediation, side-by-side Free Roam spawning (`3.3m`), dual `TrackStreamer` + `.vp6` FMV quiet guard, `F8` regroup, Free Roam shop/event trigger consent (`Engage_Mechanic`, `v1.6.0`), `Pursuit`-locked garages, and `Hook_ConstructP2Vehicle`. |
+| `src/garage/` | `GarageManager`, `SplitCarSelect`, `SplitCustomizeShop` | Independent P1/P2 car stables & cash wallets, `Hook_BuildProfileSaveBuffer` (`0x0058FD10`) vanilla save protection, Simultaneous Split-Screen Car Select / Car Lot (`Car_Select.fng`), and Simultaneous Customize Shop (`CustomizeMain`, `v1.6.0`) with legacy `[TAB]` fallback. |
+| `src/gameplay/` | `RaceCoordinator`, `PursuitCoordinator` | 2-wide starting grid (`Hook_InitRacersFinish @ 0x0061E27C`), AI/Boss retention, Co-op Team Victory payouts, **v1.6.0** Blacklist Boss multi-race progression hooks (`0x006058B0`, `0x0060AC20`, `0x00603220`, `0x008A170C`), dual-player `AIPursuit` sync, bounded cop reinforcements, `SharedHeat`, `SharedTeamBust`, Both-Must-Evade garage lock, and P2 evade crash guards (`0x00590160`, `0x00411240`). |
+| `src/ui/` | `NativeUIManager` | State-block-safe D3D9 overlays styled to match EA Black Box UI: `SELECTING`/`READY` Car Select headers, Customize banners, native `Options -> Controls` buttons (`[3] Slot`, `[4] Detect Pad`) + live Detected Controllers radar, PS5-style hot-plug toasts, and pursuit/consent HUD prompts. |
+| `src/save/` | `SaveManager` | Per-profile isolated binary container (`Documents\NFS Most Wanted\CoopCareer\<ProfileName>\coop_career.sav`), IEEE CRC32 validation, `.tmp` atomic write + `.bak` backup & fallback recovery. |
+| `tests/` | `CoopCoreTests.cpp` | Standalone 32-bit console verification suite (`14` check blocks across Stages 1–11 + static `speed.exe` v1.3 PE/signature audits). |
 
-## 3. Input defaults
+---
 
-The install package includes `config/NFSMWCoopCareer_Controls.ini`, copied to the game's `scripts` directory.
+## 3. Input & Configuration Defaults (`v1.6.0`)
 
-- Player 1 uses XInput slot 0 by default; keyboard fallback is Arrow keys, Space, X, Left Shift, Left Ctrl, A, R, C, B, Esc.
-- Player 2 uses XInput slot 1 by default; keyboard fallback is I/K/J/L, H, O, U, N, M, Y, V, P, Backspace.
-- Keyboard fallback is enabled for both by default. Setting `Player1Device=-1` or `Player2Device=-2` in `NFSMWCoopCareer.ini` forces the matching keyboard set; `-1` selects Set A and `-2` selects Set B.
-- Each controller and keyboard binding can be edited in `NFSMWCoopCareer_Controls.ini`. Values are read as XInput binding names or hexadecimal Windows virtual-key codes.
+Install packages and source installs deploy [`../config/NFSMWCoopCareer.ini`](../config/NFSMWCoopCareer.ini) and [`../config/NFSMWCoopCareer_Controls.ini`](../config/NFSMWCoopCareer_Controls.ini) to `<GameRoot>\scripts\`:
 
-These are mappings in the code/configuration, not proof that both devices work correctly in the live game.
+- **Device Slot Encoding (`[Input]`):**
+  - `0..3` = XInput Controller Slot `0..3` (default: `Player1Device = 0`, `Player2Device = 1`)
+  - `10..13` = USB DirectInput8 Controller Slot `0..3`
+  - `-1` = Controller OFF (Keyboard Only)
+- **Keyboard Fallback (`Player1KeyboardFallback = 1`, `Player2KeyboardFallback = 1`):**
+  - **Player 1 (`[Player1Keyboard]`):** `Up`/`Down`/`Left`/`Right`, `Space` (Handbrake), `Right Ctrl` / `X` (Speedbreaker), `Left Shift` / `N` (Nitrous), `Left Ctrl` / `Right Alt` (Shift Down/Up), `R` (Reset), `Enter` (Engage), `B` (Blacklist/SMS), `M` / `9` / `T` / `V` / `L` / `P`.
+  - **Player 2 (`[Player2Keyboard]`):** `W/S/A/D` or `Numpad 8/5/4/6`, `F` / `Numpad 0` (Handbrake), `E` / `Numpad +` (Speedbreaker), `Q` / `Right Shift` (Nitrous), `Z` / `C` (Shift Down/Up), `G` (Reset), `Y` (Engage), `U` (Blacklist/SMS), `I` / `K` / `O`.
+- All keyboard and controller bindings are persisted as hex Virtual-Key codes or named pad tokens (`RT`, `LT`, `LSLEFT`, `BUTTON1`..`16`, etc.) and editable live in **`Options -> Controls`**.
 
-## 4. Not implemented end-to-end
+---
 
-The current tree does not contain a working implementation for:
+## 4. Verification & Evidence Boundary
 
-- independent P1/P2 garage inventories, purchases, cash, and customization transactions;
-- automatic co-op save/load integrated into Career lifecycle events;
-- native Career co-op menu, garage player switcher, and complete UI flow;
-- cooperative race entry, finish coordination, rewards, or Blacklist/boss progression;
-- police pursuit coordination, shared heat/bounty, and single-player bust continuation.
-
-The standalone `SaveManager` must not be mistaken for complete vanilla-save isolation. Until the engine Career state is synchronized and the save manager is connected to all relevant game events, test only with disposable game/profile copies.
-
-## 5. Evidence required before calling it working
-
-1. Build with Visual Studio 2022 x86 tools on Windows.
-2. Run `CoopCoreTests.exe` against the exact `speed.exe` to validate the expected PE layout, call targets, vtable entries, and patch bytes.
-3. Confirm `scripts/NFSMWCoopCareer.log` records successful initialization and both virtual devices.
-4. Test two input devices, split viewport/cameras, HUD/minimap composition, alt-tab/device reset, Free Roam and Career load transitions on a disposable game copy.
-5. Capture logs and gameplay evidence for every claimed pass. A successful file copy or host test alone is not a live-game pass.
-
-See `IMPLEMENTATION_ROADMAP.md` for future stages and `PROJECT_STATUS.md` for the latest inventory.
+- Automated console tests (`CoopCoreTests.exe`) validate unit logic, data layouts, save/config round-trips, and static `speed.exe` v1.3 instruction signatures.
+- Live runtime rendering, physical controllers, audio, and multi-race campaign flows cannot be exercised by `CoopCoreTests.exe` alone and require desktop testing on a Windows system with unmodified `speed.exe` v1.3. See [`TEST_REPORT.md`](TEST_REPORT.md) and [`ENGINE_COMPATIBILITY.md`](ENGINE_COMPATIBILITY.md).

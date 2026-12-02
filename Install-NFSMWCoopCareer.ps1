@@ -97,5 +97,5 @@ Copy-Item -LiteralPath $PluginSource -Destination (Join-Path $DistDirectory 'NFS
 Copy-Item -LiteralPath $ConfigSource -Destination (Join-Path $DistDirectory 'NFSMWCoopCareer.ini') -Force
 
 Write-Host ''
-Write-Host '[DONE] NFSMW Co-op Career Split Screen v1.1.0 is ready!' -ForegroundColor Green
+Write-Host '[DONE] NFSMW Co-op Career Split Screen v1.6.0 is ready!' -ForegroundColor Green
 exit 0
