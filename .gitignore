@@ -1,0 +1,49 @@
+# Generated build output & Visual Studio caches
+.vs/
+build/
+out/
+dist/
+Debug/
+Release/
+x64/
+Win32/
+bin/
+obj/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.tlog
+*.user
+*.suo
+*.ncb
+*.sdf
+*.aps
+*.ipch
+*.log
+
+# Secrets & local environment files
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Compiled binaries, packages & local game/save artifacts
+*.asi
+*.dll
+*.exe
+*.zip
+speed.exe
+*.sav
+*.bak
+*.tmp
+
+# Keep default configuration templates tracked
+!config/NFSMWCoopCareer.ini
+!config/NFSMWCoopCareer_Controls.ini

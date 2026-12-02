@@ -1,0 +1,60 @@
+# Changelog — NFSMW Co-op Career Split Screen
+
+## [1.4.0] — Split-Screen Car Select, XInput + USB Direct Hot-Plug & Crash Fixes
+
+### Added
+- **Native Split-Screen Car Select (`Car_Select.fng`)**:
+  - Top (Player 1) / Bottom (Player 2) independent 3D garage browsing when opening **Select Car** in Career Safe House (`SplitCarSelect`), complete with `eView::CalcMatrices` aspect scaling, EA-styled `SELECTING` / `READY` headers, dual lock-in confirmation, and deferred post-capture slot mounting.
+- **XInput (`Slot 0..3`) + USB DirectInput8 (`Slot 0..3`) Controller Manager & PS5 Hot-Plug Toasts**:
+  - Full dual-backend controller support with XInput HID deduplication (`IG_`), zero-collision slot assignment & automatic partner swap (`AssignPlayerControllerSlot`), live **Detected Controllers** radar inside native `Options -> Controls` (`[3]` cycle slot, `[4]` auto-detect pad), and PS5-style slide-in top-right notifications when controllers are plugged or unplugged mid-game without restarting (`NativeUIManager::PushControllerToast`).
+- **Per-Profile Isolated Co-op Saves & `COOPALL` Save Generator**:
+  - Isolated per-profile storage (`Documents\NFS Most Wanted\CoopCareer\<ProfileName>\coop_career.sav`) and upgraded `tools\New-BossCoopSave.ps1` generating `COOPALL` with 54 Career cars, `$99,999,999` for both players, and 0% Blacklist progress (#15 Sonny).
+
+### Fixed
+- **Fixed `0x007A351A` (`READ 0x00000004`) Car Select Crash**:
+  - Updated `GarageManager::InitializePlayer2StarterFromProfile0` to copy `FECareerRecord`, added `SanitizeCareerRecords`, and installed null-guard #3 at `0x007A3517` (`UIHeatWidget::Refresh`).
+- **Fixed `0x0057F7ED` Free Roam / Autosave Crash**:
+  - Fixed `Hook_BuildProfileSaveBuffer` (`0x0058FD10`) calling convention from `__cdecl` to `__thiscall` (`__fastcall`) so `ECX` (`this`) and `ret 8` stack cleanup match `UserProfile::SaveToBuffer`.
+
+## [1.2.0] — Career HUD Bundle Fix, Borderless Screenshots & Native In-Game Controls UI
+
+### Fixed
+- **Fixed `0xC0000005` (`READ 0x0000002C`) Crash at `0x0059EB03` When Entering Career Free Roam / Race**:
+  - Root cause: `LoadInGamePackages @ 0x00666BEE` checked `test byte ptr [eax+0x12C], 4` (Quick Race only) before loading `Global\InGameSplitScreen.bun` (which contains `HUD_Player1.fng` and `HUD_Player2.fng`). In Career mode (`FEGameMode == 1`), `HUD_Player1.fng` was never loaded, causing `Hud_Tachometer` (`0x0059E9D0`) to receive `NULL` for `'3rdPersonNeedle'` (`[esi+0x40]`).
+  - Fix: Widened the split-screen mode mask from `0x04` to `0x05` (`QuickRace | Career`) at `0x00666BEE` (`InGameSplitScreen.bun`), `0x00659575` (`TrackStreamer` 2P init), `0x004D16A7` (2P Audio Listeners), and `0x0064B050` (`IsSplitScreenSession`), plus added a defensive null-guard at `0x0059EB02`.
+- **Fixed `Alt+Tab` Accidentally Triggering `[TAB]` Garage Player Switcher**:
+  - `GarageManager::OnFrameTick` now ignores `[TAB]` whenever `Alt` (`VK_MENU`) is held.
+
+### Added
+- **Borderless Fullscreen Windowed Mode & Built-In Screenshot Capture**:
+  - Enabled `BorderlessWindowed = 1` (`g_WindowedMode = 1` + borderless monitor popup `HWND_NOTOPMOST`) so Windows `Win + Shift + S` (Snipping Tool), `PrintScreen`, OBS, and instant `Alt + Tab` work seamlessly without black screens.
+  - Added built-in `F12` / `PrintScreen` D3D9 backbuffer capture copying directly to the Windows Clipboard (`CF_DIB`) and saving `.bmp` files to `Documents\NFS Most Wanted\Screenshots\`.
+- **100% Native In-Game Vehicle Control Remapping (`Options -> Controls` & `Pause -> Options -> Controls`)**:
+  - Reverse engineered `UIOptionsPCController` (`0x00545EB0`, `Options_PC_Controller.fng`, `Pause_PC_Controller.fng`) and wired all 18 vehicle/HUD actions (Primary & Secondary slots) directly into EA's native Controls menu for **`PLAYER 1: KEYBOARD`**, **`PLAYER 2: KEYBOARD`**, **`PLAYER 1: CONTROLLER`**, and **`PLAYER 2: CONTROLLER`** (switchable via the native `< >` header or `[TAB]`).
+
+## [1.1.0] — Total Crash Fix & Complete Co-op Career / Boss / Pursuit Release
+
+### Fixed (Critical Crash Root Causes)
+- **Fixed `0xC0000005` (`EAX=00000000`) Crash at `0x006F4CE0` in `CreateCars`**:
+  - Root cause #1: `PlayerContext` previously initialized unowned starter cars using `bStringHash("punto")` (`0x005CC240` -> `0x05D79B75`), whereas `CreateCars @ 0x006F4A91` requires **`Attrib::StringHash32`** (`0x00454640`, Vault Jenkins hash). Passing `0x05D79B75` caused `PVehicle::Construct @ 0x0041CB10` to return `NULL`.
+  - Root cause #2: Passing a zeroed `FECustomizationRecord` at `FEDatabase + 0x46C` supplied invalid `0x00` part slots instead of `-1` sentinels; stock cars now pass `nullptr` cleanly (`006F4AAD: je 006F4AEF`), or clone Player 1's live `FECarRecord::vehicleKey` + customization until Player 2 buys their own car (`Player2CopyP1IfUnowned = 1`).
+  - Added a multi-stage null-guard hook on `0x006F4CC4 -> 0x0041CB10` (`Hook_ConstructP2Vehicle`) that retries stock customization and fallback vehicle keys so `0x006F4CE0` can never dereference `NULL`.
+- **Fixed `0xC0000094` / Heap Race Startup Crashes (`0x00464F34` / `0x004650F6`)**:
+  - Removed the background `CreateThread` worker in `ModBootstrap` that raced against `speed.exe`'s single-threaded heap (`bMalloc` / `GameNew`) during `IOModule::Initialize`.
+  - Switched `ModBootstrap::OnProcessAttach` to deterministic synchronous main-thread initialization, deferred `LoadLibraryA("xinput...")` out of `DllMain` into `OnIOModuleInitialized`, and moved `VirtualInputDevice` + `FEJoyInput` table allocations to `VirtualAlloc`.
+  - Removed duplicate root `NFSMWCoopCareer.asi` copy so Ultimate ASI Loader loads only `scripts\NFSMWCoopCareer.asi`.
+- **Fixed Career Tollbooth Unsigned Underflow & Career Player-2 Win Null-Profile Crash**:
+  - Prevented `(1 - 2 + 0) = 0xFFFFFFFF` unsigned loop underflow at `0x0061DD1F` during 0-opponent Career Tollbooth events.
+  - Patched `0x00611B21` (`CoopCareerWinnerProfileSlot`) inside `NotifyRaceFinished` so when Player 2 finishes 1st in Career, Career progression/unlocks route safely to `CurrentUserProfiles[0]` instead of dereferencing `NULL` `CurrentUserProfiles[1]` at `0x00611BAE`.
+- **Fixed Cop Despawn Audio Crash (`0x00709DEA`)**:
+  - Installed null-pointer guard on `Speech::Manager::FlushSpeechForActor` when police units recycle during split-screen pursuits.
+
+### Added
+- **Stage 4 — Dual Independent Garages & Shop Switcher (`GarageManager`)**:
+  - Press `[TAB]` in Safe House / Car Lot / Customize Shop to toggle between Player 1 and Player 2 with isolated `FEPlayerCarDB` stables, independent cash wallets, and `BuildProfileSaveBuffer @ 0x0058FD10` vanilla save protection.
+- **Stage 5 — Career Races & Blacklist #15 -> #1 Boss Co-op (`RaceCoordinator`)**:
+  - Preserves genuine Blacklist Boss AI alongside both players (`P1 + P2 vs. Boss`), collision-free 2-wide starting grid on start and restart, per-player Knockout handling, and Cooperative Team Victory payouts for both players.
+- **Stage 6 — Unbiased Co-op Police Pursuits & Shared Team Bust (`PursuitCoordinator`)**:
+  - Dual-player `AIPursuit` synchronization, shared heat, proximity cop retargeting (`ShouldRetargetCopToOtherPlayer`), `View(2)` cop spawn positioning, dual-player `UpdateCopPriorities` distance guard, roadblock handoff to trailing partner, split siren/SoundAI patches, and **`SharedTeamBust = 1`** (if either player gets busted, both players get busted together!).
+- **Stage 7 — Authentic NFSMW D3D9 UI (`NativeUIManager`)**:
+  - Native D3D9 state-block-safe HUD rendering per-player Busted/Evade pursuit meters, partner-in-danger rescue alerts, active Garage/Shop player bar, and Co-op Victory / Team Busted banners.

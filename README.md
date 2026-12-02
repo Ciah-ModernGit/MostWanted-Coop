@@ -18,8 +18,9 @@ This mod transforms the PC release of *Need for Speed: Most Wanted* (which origi
 8. [Save Data Architecture](#8-save-data-architecture)
 9. [Complete `NFSMWCoopCareer.ini` Reference](#9-complete-nfsmwcoopcareerini-reference)
 10. [Building from Source (`source.zip`)](#10-building-from-source-sourcezip)
-11. [Compatibility, Troubleshooting & Uninstalling](#11-compatibility-troubleshooting--uninstalling)
-12. [Architecture & Credits](#12-architecture--credits)
+11. [Known Issues & Compatibility](#11-known-issues--compatibility)
+12. [Screenshots & Capture](#12-screenshots--capture)
+13. [Architecture, License & Credits](#13-architecture-license--credits)
 
 ---
 
@@ -259,26 +260,42 @@ build\CoopCoreTests.exe "D:\Games\NFSMW\speed.exe"
 
 ---
 
-## 11. Compatibility, Troubleshooting & Uninstalling
+## 11. Known Issues & Compatibility
 
-### Mod Compatibility
-- **Compatible**: **Ultimate ASI Loader (`dinput8.dll`)**, **NFSMW Extra Options**, and standard resolution/widescreen mods (tested alongside `NFSMWExtraOptions.asi`).
-- If another mod replaces HUD textures or forces exclusive fullscreen over `BorderlessWindowed`, set `BorderlessWindowed = 0` in `NFSMWCoopCareer.ini` if needed.
+### Known Issues & Engine Constraints
+1. **32-Bit 2 GB Virtual Address Space (`LARGE_ADDRESS_AWARE = False`)**: Stock `speed.exe` v1.3 has a 2 GB virtual memory limit. If using heavy HD texture mods alongside 2-player rendering, keep `CarMemoryPoolKB = 82768` (or `65536`) or apply a 4GB/LAA patch to `speed.exe`.
+2. **Prologue Story Sequence (Blacklist Bin 16 Intro)**: By design, the Razor M3 GTR sabotage prologue and Mia's initial Car Lot tutorial remain in 1-player mode so scripted NIS/FMV story triggers run natively. Co-op Split Screen activates automatically once your Career profile owns its first car.
+3. **Car Lot / Customize Shop `[TAB]` Toggle**: `Car_Select.fng` runs simultaneously in full top/bottom Split Screen (`SplitCarSelect`), while Car Lot purchases and Visual/Performance Customization use `[TAB]` to toggle active garage/cash between Player 1 and Player 2 inside NFSMW's single shared shop menu.
+4. **Motion Blur Disabled During Active Split Screen**: Full-screen motion blur (`0x009017DC`) blends consecutive frames across Player 1 and Player 2 passes, so `SplitScreenRenderer` temporarily disables motion blur during 2P gameplay and restores it when returning to menus/1P.
 
-### Troubleshooting
+See [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) and [`docs/ENGINE_COMPATIBILITY.md`](docs/ENGINE_COMPATIBILITY.md) for deep technical details.
+
+### Mod Compatibility & Troubleshooting
+- **Compatible**: **Ultimate ASI Loader (`dinput8.dll`)**, **NFSMW Extra Options**, and standard resolution/widescreen mods (tested alongside `NFSMWExtraOptions.asi`). If another mod overrides exclusive fullscreen behavior, set `BorderlessWindowed = 0` in `NFSMWCoopCareer.ini`.
 - **Nothing loads / single-player only**: Verify `dinput8.dll` is next to `speed.exe`, `speed.exe` is v1.3 (`6,029,312` bytes), and inspect `scripts\NFSMWCoopCareer.log`.
 - **Two controllers moving one car / wrong slot**: Open `Options -> Controls`, switch to `Controller - Player 1` or `Controller - Player 2` with `[TAB]`, press **`[4]`** (Auto-Detect) and tap a button on the desired gamepad, or press **`[3]`** to switch between `XInput Slot 0..3` and `USB Direct 0..3`.
-- **Crash diagnostic logs**: Every unhandled exception captures registers, VA memory headroom, frame/pass counters, and stack trace automatically in `scripts\NFSMWCoopCareer.log`.
+- **Crash diagnostic logs**: Unhandled exceptions automatically capture CPU registers, VA memory headroom, frame/pass counters, and stack trace inside `scripts\NFSMWCoopCareer.log`.
 
 ### Uninstalling
 Delete `scripts\NFSMWCoopCareer.asi`, `scripts\NFSMWCoopCareer.ini`, `scripts\NFSMWCoopCareer_Controls.ini`, and `scripts\NFSMWCoopCareer.log`. Optionally delete `Documents\NFS Most Wanted\CoopCareer\`. Your vanilla NFSMW saves remain completely untouched.
 
 ---
 
-## 12. Architecture & Credits
+## 12. Screenshots & Capture
 
-- **Core Architecture**: Modular Win32 x86 C++17 codebase (`src/core`, `src/player`, `src/input`, `src/render`, `src/world`, `src/garage`, `src/gameplay`, `src/ui`, `src/save`) — see `docs/ARCHITECTURE.md` and `docs/CHANGELOG.md` in `source.zip`.
-- **Third-Party Credits** *(see `THIRD-PARTY-NOTICES.txt`)*:
+> Capture your own Split-Screen screenshots anytime using **`F12`**, **`PrintScreen`**, or **`Win + Shift + S`** (files save automatically to `Documents\NFS Most Wanted\Screenshots\`). Once published on GitHub, you can attach showcase images directly here:
+
+- **Career Free Roam & Co-op Police Pursuits**: Top (Player 1) / Bottom (Player 2) split viewports with separate minimaps, live racer & flashing red/blue police blips, shared Heat HUD, and Partner Rescue alerts.
+- **Native Split-Screen Car Select Garage**: Dual top/bottom independent 3D garage preview (`Player 1 | SELECTING` & `Player 2 | SELECTING`) with individual cash balances and live key hints.
+- **Native `Options -> Controls` & Hot-Plug Radar**: Integrated `< ... >` device header (`P1: XInput Slot 0 [ON]`), live top-right **DETECTED CONTROLLERS** slot panel, `[3] Slot` / `[4] Detect Pad` bar, and PS5-style slide-in connection toast.
+
+---
+
+## 13. Architecture, License & Credits
+
+- **License**: Released under the **MIT License** — see [`LICENSE`](LICENSE) and [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt).
+- **Core Architecture**: Modular Win32 x86 C++17 codebase (`src/core`, `src/player`, `src/input`, `src/render`, `src/world`, `src/garage`, `src/gameplay`, `src/ui`, `src/save`) — see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`CHANGELOG.md`](CHANGELOG.md).
+- **Third-Party Credits** *(see [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt))*:
   - **MinHook** (`BSD 2-Clause`) — API hooking engine
   - **NFS_MW_SplitScreenMOD** (`MIT`) — foundational NFSMW PC split-screen hook research
   - **nfs-most-wanted-together** (`MIT`) — co-op engine & gameplay synchronization insights
