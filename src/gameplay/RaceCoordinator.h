@@ -5,13 +5,26 @@ namespace Coop::Gameplay {
 
 class RaceCoordinator {
 public:
+    struct GridSlotPlacement {
+        float pos[3];
+        float dir[3];
+    };
+
     static void InstallLateHooks();
     static void OnFrameTick();
     static void OnSessionReset();
 
     static int LastWinningHumanPlayerIndex(); // 0 = P1, 1 = P2, -1 = none
 
-    // Pure helpers exposed for unit testing Career/Boss AI opponent counts & Co-op team victory rules
+    // Pure helpers exposed for unit testing Career/Boss AI opponent counts, starting grid & Co-op victory
+    static void ComputeCoopGridLayout(
+        int aiCount,
+        int humanCount,
+        const float startPos[3],
+        const float startDir[3],
+        GridSlotPlacement* outAiSlots,
+        GridSlotPlacement* outHumanSlots);
+
     static int ComputeInitRacersNumOpponentsReturn(
         int origOpponents,
         bool isSplitScreen,

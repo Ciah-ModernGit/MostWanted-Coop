@@ -143,6 +143,7 @@ void TestVersionGuardAndBinaryAddresses(const char* gameExePath) {
         { "GetNumOpponents",     0x0061DCB7,                          0x005FACD0                        },
         { "GetOpponentChar",     0x0061DCC8,                          0x005FD2D0                        },
         { "RaceStartSplitWarp",  0x00611613,                          0x0060D820                        },
+        { "InitRacersFinish",    0x0061E27C,                          0x00602990                        },
         { "CareerWinCash",       0x00611BA5,                          0x005FB920                        },
         { "KnockOutRacer",       0x0061146A,                          0x00600210                        },
 
@@ -803,6 +804,71 @@ void TestStage8ControllerSlotsDirectInputAndCollisionGuard() {
     Coop::Core::ConfigurationManager::Mutable() = Coop::Core::ModConfig{};
 }
 
+void TestStage9SideBySideFreeRoamAndCoopGridLayout() {
+    std::printf("[TEST] Stage 9 Side-by-Side Free Roam Spawn & 2-Wide Race Starting Grid...\n");
+
+    // 1. Free Roam side-by-side placement (3.3m apart laterally in XZ, equal forward proj)
+    const float anchor[3] = { 100.0f, 15.0f, 200.0f };
+    const float fwdZ[3]   = { 0.0f, 0.0f, 1.0f };
+    float p1Out[3]{}, p2Out[3]{};
+    Coop::World::VehicleManager::ComputeSideBySideFreeRoamSpawn(anchor, fwdZ, 1.65f, p1Out, p2Out);
+    TEST_CHECK(std::fabs((p1Out[0] - p2Out[0])) > 3.29f && std::fabs((p1Out[0] - p2Out[0])) < 3.31f);
+    TEST_CHECK(std::fabs(p1Out[2] - 200.0f) < 1e-4f);
+    TEST_CHECK(std::fabs(p2Out[2] - 200.0f) < 1e-4f);
+    TEST_CHECK(std::fabs(p1Out[1] - 15.10f) < 1e-4f);
+    TEST_CHECK(std::fabs(p2Out[1] - 15.10f) < 1e-4f);
+
+    // 2. Race Grid with 3 AI + 2 Humans (diagonal road dir): all AI strictly ahead, P1 & P2 side-by-side in back row
+    const float startPos[3] = { 500.0f, 20.0f, 800.0f };
+    const float startDir[3] = { 0.6f, 0.0f, 0.8f };
+    Coop::Gameplay::RaceCoordinator::GridSlotPlacement ai3[4]{}, hum2[2]{};
+    Coop::Gameplay::RaceCoordinator::ComputeCoopGridLayout(3, 2, startPos, startDir, ai3, hum2);
+
+    auto fwdProj = [&](const float p[3]) {
+        return (p[0] - startPos[0]) * startDir[0] + (p[2] - startPos[2]) * startDir[2];
+    };
+    const float p1Fwd = fwdProj(hum2[0].pos);
+    const float p2Fwd = fwdProj(hum2[1].pos);
+    TEST_CHECK(std::fabs(p1Fwd - p2Fwd) < 1e-3f); // Side-by-side on exact same back row!
+    TEST_CHECK(p1Fwd < -14.9f && p1Fwd > -15.1f); // Row 2 = -15.0m behind pole
+    for (int i = 0; i < 3; ++i) {
+        TEST_CHECK(fwdProj(ai3[i].pos) > p1Fwd + 5.0f); // Every AI car strictly ahead of both humans
+    }
+    const float p12Dist = std::sqrt(
+        (hum2[0].pos[0] - hum2[1].pos[0]) * (hum2[0].pos[0] - hum2[1].pos[0]) +
+        (hum2[0].pos[2] - hum2[1].pos[2]) * (hum2[0].pos[2] - hum2[1].pos[2]));
+    TEST_CHECK(std::fabs(p12Dist - 3.50f) < 1e-3f);
+
+    // Check minimum pairwise spacing >= 3.4m across all 5 cars
+    const float* allCars[5] = { ai3[0].pos, ai3[1].pos, ai3[2].pos, hum2[0].pos, hum2[1].pos };
+    for (int a = 0; a < 5; ++a) {
+        for (int b = a + 1; b < 5; ++b) {
+            const float d = std::sqrt(
+                (allCars[a][0] - allCars[b][0]) * (allCars[a][0] - allCars[b][0]) +
+                (allCars[a][2] - allCars[b][2]) * (allCars[a][2] - allCars[b][2]));
+            TEST_CHECK(d >= 3.40f);
+        }
+    }
+
+    // 3. Blacklist Boss duel (1 AI + 2 Humans): Boss dead center ahead at 0m, Humans side-by-side at -7.5m
+    Coop::Gameplay::RaceCoordinator::GridSlotPlacement boss1[1]{}, humBoss[2]{};
+    Coop::Gameplay::RaceCoordinator::ComputeCoopGridLayout(1, 2, startPos, startDir, boss1, humBoss);
+    TEST_CHECK(std::fabs(boss1[0].pos[0] - startPos[0]) < 1e-3f);
+    TEST_CHECK(std::fabs(boss1[0].pos[2] - startPos[2]) < 1e-3f);
+    TEST_CHECK(std::fabs(fwdProj(humBoss[0].pos) + 7.50f) < 1e-3f);
+    TEST_CHECK(std::fabs(fwdProj(humBoss[1].pos) + 7.50f) < 1e-3f);
+
+    // 4. Tollbooth / 0 AI + 2 Humans: side-by-side at Row 0 (0m back)
+    Coop::Gameplay::RaceCoordinator::GridSlotPlacement humSolo[2]{};
+    Coop::Gameplay::RaceCoordinator::ComputeCoopGridLayout(0, 2, startPos, startDir, nullptr, humSolo);
+    TEST_CHECK(std::fabs(fwdProj(humSolo[0].pos)) < 1e-3f);
+    TEST_CHECK(std::fabs(fwdProj(humSolo[1].pos)) < 1e-3f);
+    const float soloLat = std::sqrt(
+        (humSolo[0].pos[0] - humSolo[1].pos[0]) * (humSolo[0].pos[0] - humSolo[1].pos[0]) +
+        (humSolo[0].pos[2] - humSolo[1].pos[2]) * (humSolo[0].pos[2] - humSolo[1].pos[2]));
+    TEST_CHECK(std::fabs(soloLat - 3.50f) < 1e-3f);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -844,6 +910,7 @@ int main(int argc, char** argv) {
     TestStage4To6GarageRaceBossAndPursuitLogic();
     TestSplitCarSelectAndPerProfileSaves();
     TestStage8ControllerSlotsDirectInputAndCollisionGuard();
+    TestStage9SideBySideFreeRoamAndCoopGridLayout();
 
     std::printf("================================================================\n");
     std::printf("Results: %d passed, %d failed, %d skipped\n", g_passed, g_failed, g_skipped);

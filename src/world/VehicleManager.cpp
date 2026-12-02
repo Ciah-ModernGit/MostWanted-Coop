@@ -27,6 +27,66 @@ namespace {
     constexpr uint32_t  kHandleIRBVehicle      = 0x004039E0;
     constexpr uintptr_t kVtblPVehicleIVehicle  = 0x008AA828;
 
+    constexpr uint32_t  kHandleIVehicle        = 0x004040E0;
+
+    void* ResolvePlayerIVehicle(int playerIndex) {
+        int n = Game::MemAt<int>(Addr::kLocalPlayerCount);
+        void** pl = Game::MemAt<void**>(Addr::kLocalPlayerListPtr);
+        if (!pl || playerIndex < 0 || playerIndex >= n || !pl[playerIndex]) return nullptr;
+        void** vt = *reinterpret_cast<void***>(pl[playerIndex]);
+        if (!vt || !vt[1]) return nullptr;
+        void* sim = reinterpret_cast<void*(__thiscall*)(void*)>(vt[1])(pl[playerIndex]);
+        if (!sim) return nullptr;
+        void* ucom = Game::MemField<void*>(sim, 0x04);
+        if (!ucom) return nullptr;
+        return reinterpret_cast<void*(__thiscall*)(void*, uint32_t)>(Addr::kFnUCOMFind)(ucom, kHandleIVehicle);
+    }
+
+    void ApplySideBySideFreeRoamSpawn() {
+        void* v1 = ResolvePlayerIVehicle(0);
+        void* v2 = ResolvePlayerIVehicle(1);
+        if (!v1 || !v2) return;
+
+        float p1Pos[3]{}, p2Pos[3]{};
+        if (!VehicleManager::GetVehiclePosition(v1, p1Pos) || !VehicleManager::GetVehiclePosition(v2, p2Pos)) {
+            return;
+        }
+
+        // CreateCars @ 0x006F4BFF places P2 5.0m directly ahead of P1 along the road forward direction.
+        float fwd[3] = { p2Pos[0] - p1Pos[0], 0.0f, p2Pos[2] - p1Pos[2] };
+        const float distSq = fwd[0] * fwd[0] + fwd[2] * fwd[2];
+        if (distSq >= 0.25f) {
+            const float inv = 1.0f / std::sqrt(distSq);
+            fwd[0] *= inv;
+            fwd[2] *= inv;
+        } else {
+            void* rb1 = VehicleManager::FindRigidBody(v1);
+            void** vt1 = rb1 ? *reinterpret_cast<void***>(rb1) : nullptr;
+            const float* q = (vt1 && vt1[17]) ? reinterpret_cast<const float*(__thiscall*)(void*)>(vt1[17])(rb1) : nullptr;
+            if (q) {
+                fwd[0] = 2.0f * (q[0] * q[2] + q[3] * q[1]);
+                fwd[2] = 1.0f - 2.0f * (q[0] * q[0] + q[1] * q[1]);
+            } else {
+                fwd[0] = 0.0f;
+                fwd[2] = 1.0f;
+            }
+        }
+
+        float newP1[3]{}, newP2[3]{};
+        VehicleManager::ComputeSideBySideFreeRoamSpawn(p1Pos, fwd, 1.65f, newP1, newP2);
+
+        void** vtVeh1 = *reinterpret_cast<void***>(v1);
+        void** vtVeh2 = *reinterpret_cast<void***>(v2);
+        if (vtVeh1 && vtVeh1[0x68 / 4]) {
+            reinterpret_cast<void(__thiscall*)(void*, const float*, const float*)>(vtVeh1[0x68 / 4])(v1, newP1, fwd);
+        }
+        if (vtVeh2 && vtVeh2[0x68 / 4]) {
+            reinterpret_cast<void(__thiscall*)(void*, const float*, const float*)>(vtVeh2[0x68 / 4])(v2, newP2, fwd);
+        }
+
+        Core::Logger::Info("CreateCars: positioned P1 & P2 side-by-side for Free Roam (3.3m lateral spacing).");
+    }
+
     uintptr_t g_origCreateCars       = Addr::kFnCreateCars;
     uintptr_t g_origAttribHash32     = kFnAttribStringHash32;
     uintptr_t g_origConstructPVeh    = kFnConstructPVehicle;
@@ -200,6 +260,7 @@ namespace {
 
         if (db && Game::MemAt<int>(Addr::kSimUserMode) == 1) {
             Game::MemField<void*>(db, Game::FEDBOff::kSplitCustomization) = nullptr;
+            ApplySideBySideFreeRoamSpawn();
         }
     }
 } // namespace
@@ -225,6 +286,36 @@ void VehicleManager::ComputeStaggeredSpawnBehind(
     outFollowerPos[0] = leaderPos[0] - fx * backMeters + rx * lateralMeters;
     outFollowerPos[1] = leaderPos[1] + 0.15f;
     outFollowerPos[2] = leaderPos[2] - fz * backMeters + rz * lateralMeters;
+}
+
+void VehicleManager::ComputeSideBySideFreeRoamSpawn(
+    const float anchorPos[3],
+    const float forwardDir[3],
+    float halfLateralMeters,
+    float outP1Pos[3],
+    float outP2Pos[3]) {
+    float fx = forwardDir[0];
+    float fz = forwardDir[2];
+    const float xzLen = std::sqrt(fx * fx + fz * fz);
+    if (xzLen > 1e-4f) {
+        fx /= xzLen;
+        fz /= xzLen;
+    } else {
+        fx = 0.0f;
+        fz = 1.0f;
+    }
+
+    const float rx = fz;
+    const float rz = -fx;
+    const float y  = anchorPos[1] + 0.10f;
+
+    outP1Pos[0] = anchorPos[0] - rx * halfLateralMeters;
+    outP1Pos[1] = y;
+    outP1Pos[2] = anchorPos[2] - rz * halfLateralMeters;
+
+    outP2Pos[0] = anchorPos[0] + rx * halfLateralMeters;
+    outP2Pos[1] = y;
+    outP2Pos[2] = anchorPos[2] + rz * halfLateralMeters;
 }
 
 void VehicleManager::InstallLateHooks() {

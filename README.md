@@ -1,4 +1,4 @@
-# NFSMW Co-op Career Split Screen (`v1.4.0`)
+# NFSMW Co-op Career Split Screen (`v1.5.0`)
 
 A native Win32 x86 C++17 ASI modification (`NFSMWCoopCareer.asi`) for **Need for Speed: Most Wanted (2005) — PC Version 1.3 (`speed.exe`)**.
 
@@ -56,8 +56,8 @@ This mod transforms the PC release of *Need for Speed: Most Wanted* (which origi
 - Automatically mounts `Global\InGameSplitScreen.bun`, configures 2-player `TrackStreamer`, dual audio listeners, and renders **independent per-player minimaps** (`SeparateMinimaps = 1`) showing live AI racers and alternating flashing red/blue police blips.
 
 ### Career Free Roam, Races & Blacklist #15 -> #1 Bosses
-- **Free Roam**: Both players drive simultaneously anywhere in Rockport without forced tethering. If players drift far apart (beyond `DistanceNoticeMeters = 450`), a subtle distance banner appears. Player 1 can hold **`[F8]`** for 1 second in Free Roam to regroup Player 2 behind them.
-- **Career Events**: Circuit, Sprint, Drag, Speedtrap, Tollbooth, and Lap Knockout events spawn both players on a 2-wide starting grid alongside full Career AI opponents (`MaxAIRacers = 4`).
+- **Free Roam**: Both players spawn neatly **side-by-side** (`3.3m` apart) and drive simultaneously anywhere in Rockport without forced tethering. If players drift far apart (beyond `DistanceNoticeMeters = 450`), a subtle distance banner appears. Player 1 can hold **`[F8]`** for 1 second in Free Roam to regroup Player 2 behind them.
+- **Career Events**: Circuit, Sprint, Drag, Speedtrap, Tollbooth, and Lap Knockout events line up AI / Blacklist Boss racers on the front rows while Player 1 and Player 2 start **side-by-side in the back row** of the 2-wide starting grid (`MaxAIRacers = 4`).
 - **Blacklist Boss Duels**: Preserves the genuine Blacklist Boss AI (**Sonny** #15 through **Razor** #1) so **Player 1 + Player 2 race together against the Boss** (no Boss disappearance or replacement).
 - **Cooperative Team Victory**: If **either** Player 1 or Player 2 finishes **1st overall**, the team wins the event and both players earn independent Career cash rewards (`FullRewardEachPlayer = 1`).
 - **Quick Race Split-Screen**: Also adds a native **Split Screen** entry directly inside Quick Race alongside Quick Race Custom Race.
@@ -256,7 +256,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 build\CoopCoreTests.exe "D:\Games\NFSMW\speed.exe"
 ```
-`CoopCoreTests.exe` executes **594 automated unit checks + binary signature audits** against `speed.exe` v1.3 (`VersionGuard`, hook chaining, config & save round-trips, Split Car Select state machine, `SanitizeCareerRecords`, and Stage 8 XInput/DirectInput/zero-collision logic).
+`CoopCoreTests.exe` executes **625 automated unit checks + binary signature audits** against `speed.exe` v1.3 (`VersionGuard`, hook chaining, config & save round-trips, Split Car Select state machine, `SanitizeCareerRecords`, Stage 8 XInput/DirectInput/zero-collision logic, and Stage 9 side-by-side Free Roam + 2-wide grid layout).
 
 ---
 

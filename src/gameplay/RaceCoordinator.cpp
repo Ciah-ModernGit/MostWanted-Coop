@@ -44,6 +44,11 @@ namespace {
     constexpr uintptr_t kFnHandOverToPostFinish = 0x005E9240; // void __thiscall(GRacerInfo*)
     constexpr uintptr_t kFnVaultHashLower       = 0x004549B0; // uint32_t __cdecl(const char*)
     constexpr uintptr_t kFnMakeOpponentRecord   = 0x005E1880; // void* __cdecl(uint32_t hash)
+    constexpr uintptr_t kCallInitRacersFinish   = 0x0061E27C; // calls 0x00602990 at end of InitRacers
+    constexpr uintptr_t kFnInitRacersFinish     = 0x00602990;
+    constexpr uintptr_t kFnFindSimInstance      = 0x005D51F0;
+    constexpr uintptr_t kSimTablePtr            = 0x0092FEB4;
+    constexpr uintptr_t kSimTableCount          = 0x0092FEBC;
     constexpr uint32_t  kHandleIVehicle         = 0x004040E0;
 
     int       g_lastOrigOpponents      = 0;
@@ -51,8 +56,21 @@ namespace {
     uintptr_t g_origGetNumOpponents    = kFnGetNumOpponents;
     uintptr_t g_origGetOpponentChar    = kFnGetOpponentChar;
     uintptr_t g_origSplitWarp          = kFnSplitWarp;
+    uintptr_t g_origInitRacersFinish   = kFnInitRacersFinish;
     uintptr_t g_origGetCareerWinCash   = kFnGetCareerWinCash;
     uintptr_t g_origKnockOut           = kFnKnockOut;
+
+    void* ResolveRacerSimable(uint8_t* racerInfo) {
+        if (!racerInfo) return nullptr;
+        const uint32_t hSim = Game::MemField<uint32_t>(racerInfo, 0x00);
+        if (hSim == 0) return nullptr;
+        uint8_t* table = Game::MemAt<uint8_t*>(kSimTablePtr);
+        const uint32_t count = Game::MemAt<uint32_t>(kSimTableCount);
+        if (!table || count == 0) return nullptr;
+        using FindFn = uint8_t*(__cdecl*)(void*, void*, uint32_t);
+        uint8_t* entry = reinterpret_cast<FindFn>(kFnFindSimInstance)(table, table + count * 8u, hSim);
+        return entry ? Game::MemField<void*>(entry, 0x04) : nullptr;
+    }
 
     int GetPlayerIndexForSimable(void* sim) {
         if (!sim) return -1;
@@ -108,91 +126,88 @@ namespace {
         return reinterpret_cast<const void*(__cdecl*)(uint32_t)>(kFnMakeOpponentRecord)(hash);
     }
 
-    // Arranges all racers (AI, Blacklist Boss, Player 1, Player 2) onto a clean 2-wide starting grid
-    // so SplitWarp never teleports P1/P2 on top of the Boss or AI opponents, and updates SavedStartPosition
-    // so Restart Race uses the exact same collision-free grid!
-    void __cdecl Hook_SplitWarp() {
+    // Arranges all racers (AI / Blacklist Boss in front rows; Player 1 & Player 2 side-by-side
+    // in the back row) onto a clean 2-wide Y-up starting grid, and updates SavedStartPosition so
+    // Restart Race uses the exact same collision-free formation!
+    void ArrangeCoopStartingGrid() {
         uint8_t* rs = Game::MemAt<uint8_t*>(Addr::kGRaceStatusPtr);
         void* params = rs ? Game::MemField<void*>(rs, 0x1968) : nullptr;
-        if (!rs || !params || Game::MemAt<int>(Addr::kSimUserMode) != 1) {
-            reinterpret_cast<void(__cdecl*)()>(g_origSplitWarp)();
-            return;
-        }
+        if (!rs || !params || Game::MemAt<int>(Addr::kSimUserMode) != 1) return;
 
-        int totalRacers = reinterpret_cast<int(__thiscall*)(void*)>(kFnGetRacerCount)(rs);
-        // Check race type via 0x005FA920 (called at 0x0061DC97: 0x0061DC9C + 0xFFFDCD86 = 0x005FA922 -> 0x005FA920? Wait: 0xDC9C - 0x2327A = 0xAA22 -> 0x005FAA20!)
-        int raceType = reinterpret_cast<int(__thiscall*)(void*)>(0x005FAA20)(params);
-
-        // For 2-car solo/PvP events (e.g. Tollbooth, 0-AI Quick Race) or Drag lane races (type 5),
-        // let vanilla SplitWarp handle lane placement if totalRacers <= 2.
-        if (totalRacers <= 2 || raceType == 5) {
-            reinterpret_cast<void(__cdecl*)()>(g_origSplitWarp)();
-            return;
-        }
+        const int totalRacers = reinterpret_cast<int(__thiscall*)(void*)>(kFnGetRacerCount)(rs);
+        if (totalRacers < 2) return;
 
         float startPos[3]{}, startDir[3]{};
         reinterpret_cast<void(__thiscall*)(void*, float*)>(kFnGetStartPos)(params, startPos);
         reinterpret_cast<void(__thiscall*)(void*, float*)>(kFnGetStartDir)(params, startDir);
 
-        // Normalize horizontal forward vector (NFSMW world: Z is up!)
-        float fwdLen = std::sqrt(startDir[0] * startDir[0] + startDir[1] * startDir[1]);
-        float fx = (fwdLen > 1e-3f) ? (startDir[0] / fwdLen) : 1.0f;
-        float fy = (fwdLen > 1e-3f) ? (startDir[1] / fwdLen) : 0.0f;
-        float fz = startDir[2];
-        // Right vector in XY plane (Z-up right-handed: right = fwd x up = (fy, -fx, 0))
-        float rx = fy;
-        float ry = -fx;
+        uint8_t* aiRacers[16]    = {};
+        uint8_t* humanRacers[2]  = {};
+        int aiCount              = 0;
 
-        // Collect AI/Boss racers first (front rows), then Human Player 1 & Player 2 (back row side-by-side)
-        uint8_t* orderedRacers[16] = {};
-        int orderedCount = 0;
-
-        for (int pass = 0; pass < 2; ++pass) {
-            for (int i = 0; i < totalRacers && orderedCount < 16; ++i) {
-                uint8_t* ri = reinterpret_cast<uint8_t*(__thiscall*)(void*, int)>(kFnGetRacerInfo)(rs, i);
-                if (!ri) continue;
-                void* sim = Game::MemField<void*>(ri, 0x00);
-                bool isHuman = (GetPlayerIndexForSimable(sim) >= 0);
-                if ((pass == 0 && !isHuman) || (pass == 1 && isHuman)) {
-                    orderedRacers[orderedCount++] = ri;
-                }
+        for (int i = 0; i < totalRacers && i < 16; ++i) {
+            uint8_t* ri = reinterpret_cast<uint8_t*(__thiscall*)(void*, int)>(kFnGetRacerInfo)(rs, i);
+            if (!ri) continue;
+            void* sim = ResolveRacerSimable(ri);
+            const int pIdx = GetPlayerIndexForSimable(sim);
+            if (pIdx == 0 || pIdx == 1) {
+                humanRacers[pIdx] = ri;
+            } else if (aiCount < 16) {
+                aiRacers[aiCount++] = ri;
             }
         }
 
-        constexpr float kLateralHalfSpan = 2.05f; // 4.1m lateral center-to-center spacing
-        constexpr float kRowSpacing      = 7.25f; // 7.25m longitudinal row spacing
+        uint8_t* packedHumans[2] = {};
+        int humanCount = 0;
+        if (humanRacers[0]) packedHumans[humanCount++] = humanRacers[0];
+        if (humanRacers[1]) packedHumans[humanCount++] = humanRacers[1];
 
-        for (int slot = 0; slot < orderedCount; ++slot) {
-            uint8_t* ri = orderedRacers[slot];
-            void* sim   = Game::MemField<void*>(ri, 0x00);
-            if (!sim) continue;
+        RaceCoordinator::GridSlotPlacement aiSlots[16]{};
+        RaceCoordinator::GridSlotPlacement humanSlots[2]{};
+        RaceCoordinator::ComputeCoopGridLayout(aiCount, humanCount, startPos, startDir, aiSlots, humanSlots);
 
-            int row  = slot / 2;
-            int col  = slot % 2; // 0 = left, 1 = right
-            float latOffset  = (col == 0 ? -kLateralHalfSpan : kLateralHalfSpan);
-            float backOffset = static_cast<float>(row) * kRowSpacing;
-
-            float pos[3] = {
-                startPos[0] - fx * backOffset + rx * latOffset,
-                startPos[1] - fy * backOffset + ry * latOffset,
-                startPos[2] - fz * (backOffset * 0.25f) + 0.30f
-            };
-            float dir[3] = { startDir[0], startDir[1], startDir[2] };
-
-            void* ucom = Game::MemField<void*>(sim, 0x04);
-            if (ucom) {
-                void* iVeh = reinterpret_cast<void*(__thiscall*)(void*, uint32_t)>(Addr::kFnUCOMFind)(ucom, kHandleIVehicle);
-                if (iVeh) {
-                    void** vt = *reinterpret_cast<void***>(iVeh);
-                    if (vt && vt[0x68 / 4]) {
-                        reinterpret_cast<void(__thiscall*)(void*, const float*, const float*)>(vt[0x68 / 4])(iVeh, dir, pos);
+        auto applySlot = [](uint8_t* ri, void* sim, const RaceCoordinator::GridSlotPlacement& slot) {
+            if (sim) {
+                void* ucom = Game::MemField<void*>(sim, 0x04);
+                if (ucom) {
+                    void* iVeh = reinterpret_cast<void*(__thiscall*)(void*, uint32_t)>(Addr::kFnUCOMFind)(ucom, kHandleIVehicle);
+                    if (iVeh) {
+                        void** vt = *reinterpret_cast<void***>(iVeh);
+                        if (vt && vt[0x68 / 4]) {
+                            // IVehicle::SetInitialPosition(pos, dir)
+                            reinterpret_cast<void(__thiscall*)(void*, const float*, const float*)>(vt[0x68 / 4])(iVeh, slot.pos, slot.dir);
+                        }
                     }
                 }
             }
-            reinterpret_cast<void(__thiscall*)(void*, const float*, const float*)>(kFnSetSavedStartPos)(ri, pos, dir);
+            reinterpret_cast<void(__thiscall*)(void*, const float*, const float*)>(kFnSetSavedStartPos)(ri, slot.pos, slot.dir);
+        };
+
+        for (int i = 0; i < aiCount; ++i) {
+            applySlot(aiRacers[i], ResolveRacerSimable(aiRacers[i]), aiSlots[i]);
+        }
+        for (int h = 0; h < humanCount; ++h) {
+            applySlot(packedHumans[h], ResolveRacerSimable(packedHumans[h]), humanSlots[h]);
         }
 
-        Core::Logger::Info("RaceCoordinator: arranged %d racers onto 2-wide Co-op starting grid.", orderedCount);
+        Core::Logger::Info(
+            "RaceCoordinator: arranged %d AI (front) + %d Humans (back row side-by-side) onto 2-wide Co-op grid.",
+            aiCount, humanCount);
+    }
+
+    void __cdecl Hook_SplitWarp() {
+        reinterpret_cast<void(__cdecl*)()>(g_origSplitWarp)();
+        if (Game::MemAt<int>(Addr::kSimUserMode) == 1) {
+            ArrangeCoopStartingGrid();
+        }
+    }
+
+    void __fastcall Hook_InitRacersFinish(void* gMgr, void*, void* arg) {
+        using FinishFn = void(__thiscall*)(void*, void*);
+        reinterpret_cast<FinishFn>(g_origInitRacersFinish)(gMgr, arg);
+        if (Game::MemAt<int>(Addr::kSimUserMode) == 1) {
+            ArrangeCoopStartingGrid();
+        }
     }
 
     // Called from patched 0x00611B21 inside NotifyRaceFinished when a human player finishes in 1st place!
@@ -254,7 +269,7 @@ namespace {
         reinterpret_cast<void(__thiscall*)(void*)>(g_origKnockOut)(racerInfo);
         if (!racerInfo || Game::MemAt<int>(Addr::kSimUserMode) != 1) return;
 
-        void* knockedSim = Game::MemField<void*>(racerInfo, 0x00);
+        void* knockedSim = ResolveRacerSimable(racerInfo);
         int knockedPlayer = GetPlayerIndexForSimable(knockedSim);
         if (knockedPlayer < 0 || knockedPlayer > 1) return;
 
@@ -269,7 +284,7 @@ namespace {
             for (int i = 0; i < count; ++i) {
                 uint8_t* ri = reinterpret_cast<uint8_t*(__thiscall*)(void*, int)>(kFnGetRacerInfo)(rs, i);
                 if (!ri) continue;
-                if (GetPlayerIndexForSimable(Game::MemField<void*>(ri, 0x00)) == otherPlayer &&
+                if (GetPlayerIndexForSimable(ResolveRacerSimable(ri)) == otherPlayer &&
                     Game::MemField<uint8_t>(ri, 0x1E) == 0) {
                     partnerAlive = true;
                     break;
@@ -286,6 +301,66 @@ namespace {
         }
     }
 } // namespace
+
+void RaceCoordinator::ComputeCoopGridLayout(
+    int aiCount,
+    int humanCount,
+    const float startPos[3],
+    const float startDir[3],
+    GridSlotPlacement* outAiSlots,
+    GridSlotPlacement* outHumanSlots) {
+    // NFSMW world space is Y-up: pos[1] = elevation, (pos[0], pos[2]) = horizontal road plane.
+    float fx = startDir[0];
+    const float fy = startDir[1];
+    float fz = startDir[2];
+    const float xzLen = std::sqrt(fx * fx + fz * fz);
+    if (xzLen > 1e-4f) {
+        fx /= xzLen;
+        fz /= xzLen;
+    } else {
+        fx = 0.0f;
+        fz = 1.0f;
+    }
+    const float rx = fz;
+    const float rz = -fx;
+
+    constexpr float kLateralHalf = 1.75f; // 3.5m lateral center-to-center spacing
+    constexpr float kRowSpacing  = 7.50f; // 7.5m row-to-row longitudinal spacing
+    constexpr float kStagger     = 1.50f; // slight F1-style stagger within 2-car AI rows
+
+    auto fillSlot = [&](GridSlotPlacement& dst, float backMeters, float latMeters) {
+        dst.pos[0] = startPos[0] - fx * backMeters + rx * latMeters;
+        dst.pos[1] = startPos[1] - fy * backMeters + 0.30f;
+        dst.pos[2] = startPos[2] - fz * backMeters + rz * latMeters;
+        dst.dir[0] = startDir[0];
+        dst.dir[1] = startDir[1];
+        dst.dir[2] = startDir[2];
+    };
+
+    if (outAiSlots && aiCount > 0) {
+        if (aiCount == 1) {
+            // Blacklist Boss 1v2 duel: Boss at center pole position ahead of P1 & P2
+            fillSlot(outAiSlots[0], 0.0f, 0.0f);
+        } else {
+            for (int i = 0; i < aiCount; ++i) {
+                const int row = i / 2;
+                const int col = i % 2; // 0 = left, 1 = right
+                const float lat  = (col == 0) ? -kLateralHalf : kLateralHalf;
+                const float back = static_cast<float>(row) * kRowSpacing + (col == 1 ? kStagger : 0.0f);
+                fillSlot(outAiSlots[i], back, lat);
+            }
+        }
+    }
+
+    if (outHumanSlots && humanCount > 0) {
+        const int humanRow = (aiCount <= 0) ? 0 : ((aiCount + 1) / 2);
+        const float back   = static_cast<float>(humanRow) * kRowSpacing;
+        for (int h = 0; h < humanCount && h < 2; ++h) {
+            const float lat = (h == 0) ? -kLateralHalf : kLateralHalf;
+            fillSlot(outHumanSlots[h], back, lat);
+        }
+    }
+}
 
 int RaceCoordinator::ComputeInitRacersNumOpponentsReturn(
     int origOpponents,
@@ -347,6 +422,9 @@ void RaceCoordinator::InstallLateHooks() {
     if ((o = Core::HookManager::HookCall("RaceStart::SplitWarp", kCallSplitWarp, reinterpret_cast<void*>(&Hook_SplitWarp), kFnSplitWarp))) {
         g_origSplitWarp = o;
     }
+    if ((o = Core::HookManager::HookCall("RaceStart::InitRacersFinish", kCallInitRacersFinish, reinterpret_cast<void*>(&Hook_InitRacersFinish), kFnInitRacersFinish))) {
+        g_origInitRacersFinish = o;
+    }
     if ((o = Core::HookManager::HookCall("NotifyRaceFinished::GetCashValue", kCallGetCareerWinCash, reinterpret_cast<void*>(&Hook_GetCareerWinCash), kFnGetCareerWinCash))) {
         g_origGetCareerWinCash = o;
     }
@@ -385,7 +463,7 @@ void RaceCoordinator::OnFrameTick() {
     for (int i = 0; i < count && i < 16; ++i) {
         uint8_t* ri = reinterpret_cast<uint8_t*(__thiscall*)(void*, int)>(kFnGetRacerInfo)(rs, i);
         if (!ri) continue;
-        int pIdx = GetPlayerIndexForSimable(Game::MemField<void*>(ri, 0x00));
+        int pIdx = GetPlayerIndexForSimable(ResolveRacerSimable(ri));
         if (pIdx == 0 || pIdx == 1) {
             auto& rt        = Player::PlayerContext::Get(pIdx).Runtime();
             rt.inRace       = true;

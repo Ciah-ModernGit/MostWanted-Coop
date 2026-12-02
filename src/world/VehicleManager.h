@@ -16,13 +16,20 @@ public:
     // Smooth manual regroup helper (never triggered automatically; only on explicit user hold)
     static bool RegroupVehicleBehindLeader(void* followerVehicle, void* leaderVehicle);
 
-    // Pure math helper exposed for unit testing road-safe staggered spawn/regroup calculation
+    // Pure math helpers exposed for unit testing road-safe staggered & side-by-side spawn calculation
     static void ComputeStaggeredSpawnBehind(
         const float leaderPos[3],
         const float leaderForward[3],
         float backMeters,
         float lateralMeters,
         float outFollowerPos[3]);
+
+    static void ComputeSideBySideFreeRoamSpawn(
+        const float anchorPos[3],
+        const float forwardDir[3],
+        float halfLateralMeters,
+        float outP1Pos[3],
+        float outP2Pos[3]);
 };
 
 } // namespace Coop::World

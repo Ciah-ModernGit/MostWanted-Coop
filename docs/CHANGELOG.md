@@ -1,5 +1,17 @@
 # Changelog — NFSMW Co-op Career Split Screen
 
+## [1.5.0] — Side-by-Side Free Roam Spawn & 2-Wide Race Starting Grid
+
+### Changed
+- **Side-by-Side Free Roam Spawn (`VehicleManager::ApplySideBySideFreeRoamSpawn`)**:
+  - Updated `CreateCars` Free Roam spawning so Player 1 and Player 2 spawn neatly **side-by-side** (`3.3m` lateral spacing perpendicular to track forward in Y-up world coordinates) instead of front-and-back tandem.
+- **Balanced 2-Wide Race Starting Grid (`RaceCoordinator::Hook_InitRacersFinish`)**:
+  - Hooked `InitRacersFinish @ 0x0061E27C` (`0x00602990`) and `SplitWarp @ 0x00611613`, fixed `GRacerInfo+0x00` `HSIMABLE` resolution (`ResolveRacerSimable`), Y-up track vector math, and `IVehicle::SetInitialPosition(pos, dir)` argument ordering.
+  - Replaced tandem P1/P2 front-row spawns with an authentic **2-wide starting grid**: AI / Blacklist Boss opponents fill the front rows (`1..N`) and **Player 1 (Left) + Player 2 (Right)** start **side-by-side (`3.5m` spacing) in the back row**, with `SavedStartPosition` updated so `0x00611613` warps match.
+
+### Tests
+- Verified **625 passed, 0 failed** in `CoopCoreTests.exe` (including `InitRacersFinish` `0x0061E27C` binary audit and `TestStage9SideBySideFreeRoamAndCoopGridLayout`).
+
 ## [1.4.0] — Split-Screen Car Select, XInput + USB Direct Hot-Plug & Crash Fixes
 
 ### Added
